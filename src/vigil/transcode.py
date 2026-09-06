@@ -1,0 +1,185 @@
+# -*- coding: utf-8 -*-
+# The markup transcoder: the composer's per-part cleaner (Tier 4).
+#
+# Built on the engine's own tokenizer, renpy.text.textsupport.tokenize, the one
+# the engine's alt-text filter uses (renpy/text/extras.py 175 to 200): a list of
+# (tokentype, text) with TEXT, TAG, PARAGRAPH, DISPLAYABLE. Ruled 2026-09-05 on
+# the condition that it creates no gaps for the mod; census() is the check.
+#
+# Policy per tag (docs/TRANSCODE_TABLE.md): the grey colour #6a6a6a carries the
+# "disabled" qualifier (returned as a flag, never as a word inside the text);
+# every other colour, italic, bold, size, and font tag is dropped by decision
+# and the words stand; {image=...} becomes the table's word for that icon or
+# nothing; a paragraph break or newline becomes a sentence break. Rendered text
+# is otherwise spoken verbatim: nothing is rewritten.
+#
+# The 48 malformed closers of the form {/color=#...} in the scripts are closes:
+# the name is taken before "=" after the leading "/" is stripped, the way the
+# engine's filter tolerates them.
+#
+# Input must be unicode (the engine's tokenizer under Python 2.7 takes the
+# compat text type; SPEECH_PROOF.md, extras.py 25).
+
+from vigil import lexicon
+from vigil import log
+
+DISABLED_COLOUR = u"#6a6a6a"
+
+# {image=name} -> lexicon key. Only icons the table names; anything else is
+# silence plus one log line.
+IMAGE_WORDS = {
+    u"d6": u"icon.d6",
+    u"cointest": u"icon.trade",
+    u"coingray": u"icon.trade",
+    u"coin": u"icon.coin.price.one",
+}
+
+_SENTENCE_END = u".!?…:;,"
+# Log-once state, not a speech cache: exempt from host.reset (the invariant as
+# amended 2026-09-05).
+_unknown_images = set()
+
+
+def _tokens(text):
+    import renpy.text.textsupport as ts
+    return ts, ts.tokenize(text)
+
+
+def clean(text):
+    """Clean one part. Returns (spoken unicode, flags set); flags may hold
+    "disabled" when the whole rendered text was in the disabled colour."""
+    flags = set()
+    if text is None:
+        return u"", flags
+    if not isinstance(text, unicode):
+        try:
+            text = text.decode("utf-8", "replace")
+        except Exception:
+            text = unicode(text)
+    try:
+        ts, tokens = _tokens(text)
+    except Exception:
+        log.exc(u"transcode.clean tokenize")
+        return text, flags
+
+    out = []
+    colours = []
+    total = 0
+    grey = 0
+    breaks = 0          # consecutive paragraph tokens
+    for kind, val in tokens:
+        if kind == ts.PARAGRAPH:
+            breaks += 1
+            continue
+        if breaks:
+            out.append(u"\n" * min(breaks, 2))
+            breaks = 0
+        if kind == ts.TEXT:
+            out.append(val)
+            n = len(val.strip())
+            total += n
+            if colours and colours[-1] == DISABLED_COLOUR:
+                grey += n
+        elif kind == ts.TAG:
+            close = val.startswith(u"/")
+            body = val[1:] if close else val
+            name, _sep, arg = body.partition(u"=")
+            name = name.strip().lower()
+            if name == u"color":
+                if close:
+                    if colours:
+                        colours.pop()
+                else:
+                    colours.append(arg.strip().lower())
+            elif name == u"image" and not close:
+                word = _image_word(arg)
+                if word:
+                    out.append(u" " + word + u" ")
+            # every other tag is dropped by decision; the words stand
+        # DISPLAYABLE tokens carry nothing to say
+
+    if total and grey >= total:
+        flags.add(u"disabled")
+    return _breaks(u"".join(out)), flags
+
+
+def _image_word(arg):
+    name = arg.strip()
+    if u"/" in name:
+        name = name.rsplit(u"/", 1)[1]
+    if u"." in name:
+        name = name.split(u".", 1)[0]
+    key = IMAGE_WORDS.get(name.lower())
+    if key is None:
+        if name not in _unknown_images:
+            _unknown_images.add(name)
+            log.note(u"transcode: no word for image %r" % (name,))
+        return u""
+    return lexicon.get(key)
+
+
+def _breaks(text):
+    """Line breaks to speech. A blank line is a paragraph: a sentence break.
+    A single newline is one of two things the game writes: a title over a
+    body with no punctuation ("FRIENDLY\\nBe supportive and cordial.",
+    nvlchoices.rpy 111), which reads as a sentence break, or a line wrapped by
+    hand mid-sentence ("Essential for\\nthe new players.", screens.rpy), which
+    reads as a space. The next line's first letter tells them apart: a capital
+    starts a new sentence, anything else continues the old one. Whitespace
+    runs collapse."""
+    text = text.replace(u"\r", u"")
+    paras = [p for p in (x.strip() for x in text.split(u"\n\n")) if p]
+    spoken = []
+    for p in paras:
+        segs = [s for s in (x.strip() for x in p.split(u"\n")) if s]
+        out = u""
+        for s in segs:
+            if not out:
+                out = s
+            elif out[-1] in _SENTENCE_END:
+                out = out + u" " + s
+            elif s[0].isupper():
+                out = out + u". " + s
+            else:
+                out = out + u" " + s
+        if out:
+            spoken.append(out)
+    out = u""
+    for p in spoken:
+        if not out:
+            out = p
+        elif out[-1] in _SENTENCE_END:
+            out = out + u" " + p
+        else:
+            out = out + u". " + p
+    return u" ".join(out.split())
+
+
+def census(samples=None):
+    """The no-gaps check (ruled 2026-09-05): run the game's markup shapes
+    through the tokenizer and return [(input, tokens, cleaned, flags)] for the
+    log or the bridge. A dev instrument; never a speech source."""
+    shapes = samples or [
+        u"{color=#6a6a6a}Continue{/color}",
+        u"Visit {color=#e5e1c0}Windy Meadow{/color}",
+        u"{size=28}{b}Casual{/b}{/size}",
+        u"{i}To walk into the fogs{/i}\n- to die mysteriously.",
+        u"Any leftovers? {image=d6}",
+        u"Buy: 1 {image=coin}",
+        u"{font=munro.ttf}Pixel{/font}",
+        u"A brace {{ escaped",
+        u"{color=#f6d6bd}The Old Camp{/color}\nNighttime shelter.",
+        u"{color=#6a6a6a}She won't{/color}{/color=#6a6a6a}",
+        u"Line one\n\nLine two",
+    ]
+    out = []
+    for s in shapes:
+        try:
+            ts, tokens = _tokens(s)
+            names = {ts.TEXT: u"TEXT", ts.TAG: u"TAG", ts.PARAGRAPH: u"PARAGRAPH", ts.DISPLAYABLE: u"DISPLAYABLE"}
+            toks = [(names.get(k, k), v) for (k, v) in tokens]
+        except Exception as e:
+            toks = [(u"ERROR", unicode(repr(e)))]
+        text, flags = clean(s)
+        out.append((s, toks, text, sorted(flags)))
+    return out

@@ -1,0 +1,5 @@
+# Normalize line endings; keep shell scripts LF
+* text=auto
+*.py text
+*.ps1 text
+*.sh text eol=lf

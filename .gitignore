@@ -1,0 +1,30 @@
+# Python 2.7 bytecode (the mod runs under the game's own interpreter)
+*.pyc
+*.pyo
+__pycache__/
+
+# Build and release output (the stub .rpe and the release zip are built, not tracked)
+build/
+dist/
+
+# Dev bridge: the game-derived golden set (the game's own cache and persistent files, not
+# distributable) and the run residue (logs, screenshots, hash reports)
+bridge/golden/
+bridge/logs/
+
+# OS files
+Thumbs.db
+Desktop.ini
+
+# The docs tree: the gate file, the review reports, the transcode table, the bootstrap
+# pointer. A local working record that carries this machine's paths. Ignored on the
+# lineage precedent of the Beholder repo (owner ruling 2026-09-02: no design or
+# assistant-produced docs on GitHub; the published repo carries code, dependencies,
+# licenses, README, and tutorial only). Confirmed for Vigil by the owner's ruling F17-2,
+# 2026-09-05: docs ignored as is standard.
+docs/
+
+# Claude session tooling and the front door: local process files, never for the public
+# repo (Beholder precedent; the owner discloses Claude use on his own terms)
+.claude/
+CLAUDE.md
