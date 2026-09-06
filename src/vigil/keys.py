@@ -42,10 +42,43 @@ def _consume():
     raise renpy.display.core.IgnoreEvent()
 
 
+def input_active():
+    """Whether an editable text field is taking keys: an Input displayable in
+    this interaction with its editable flag set (behavior.py 1232 to 1240,
+    input_post_per_interact). Not the engine's input_value_active, which is
+    True in ordinary play because it means the default value is current
+    (1225 to 1231; found on launch 16, 2026-09-05)."""
+    try:
+        import renpy.display.behavior as B
+        for i in getattr(B, "inputs", None) or []:
+            if getattr(i, "editable", False):
+                return True
+        # A story prompt's field (renpy.input, exports.py 852 to 856) carries
+        # no InputValue and is not in that list: it is the `input` screen's
+        # widget, editable from its construction (launch 22, 2026-09-05).
+        import renpy.display.screen as SC
+        sd = SC.get_screen("input")
+        if sd is not None:
+            for wmap in (getattr(sd, "widgets", None), getattr(sd, "base_widgets", None)):
+                w = (wmap or {}).get("input")
+                if w is not None and getattr(w, "editable", False):
+                    return True
+    except Exception:
+        pass
+    return False
+
+
+# Keys that still work while a field is editable; every other Vigil key falls
+# through to the field (the yield, R9).
+_WHILE_EDITING = ("repeat", "summary")
+
+
 def _dispatch(name):
     """Build the action for one logical key name."""
     def action():
         try:
+            if name not in _WHILE_EDITING and input_active():
+                return None
             h = handlers.get(name)
             if h is not None and h():
                 _consume()
@@ -94,6 +127,7 @@ def bindings():
         "ctrl_K_DOWN": _dispatch("last"), "K_END": _dispatch("last"),
         "ctrl_K_SPACE": _dispatch("repeat"),
         "ctrl_K_t": _dispatch("tooltip"),
+        "ctrl_K_s": _dispatch("summary"),
         "ctrl_K_k": _speak_keys,
         "ctrl_K_F1": _speak_keys,
     }

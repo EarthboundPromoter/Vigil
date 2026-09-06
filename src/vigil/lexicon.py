@@ -27,15 +27,32 @@ _TABLE = {
     u"keys.list": (u"Vigil keys. Arrows move between items. Tab and Shift Tab, next and previous group. "
                    u"Control Up and Control Down, first and last item. Enter activates. "
                    u"Control Space repeats the item. Control T repeats the tooltip. "
-                   u"Control K, this list."),
+                   u"Control S, status. Control K, this list."),
+    # Slice 2 (2026-09-05): the clock and text entry.
+    u"clock.advance": u"{elapsed} pass. {time}",
+    u"clock.before_dusk": u"{h} h {m:02d} min before dusk",
+    u"clock.night": u"Nighttime",
+    u"clock.lastday": u"The last day of your journey.",
+    u"clock.day": u"Day {day}. {n} {days} before autumn.",
+    u"clock.day.one": u"day",
+    u"clock.day.many": u"days",
+    u"elapsed.minutes": u"{n} minutes",
+    u"elapsed.hour": u"1 hour",
+    u"elapsed.hours": u"{n} hours",
+    u"input.read": u"{prompt}, edit, {content}",
+    u"input.empty": u"blank",
+    u"key.space": u"space",
+    u"key.deleted": u"deleted {what}",
 
     # Part one, single words.
     u"pos.n_of_m": u"{n} of {m}",
     u"bar.percent": u"{n} percent",
     u"role.slider": u"slider",
     u"role.edit": u"edit",
+    u"role.button": u"button",
     u"qual.disabled": u"disabled",
     u"qual.selected": u"selected",
+    u"qual.hint": u"hint",
     u"qual.locked": u"locked",
     u"icon.d6": u"chance",
     u"icon.trade": u"trade",

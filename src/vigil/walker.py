@@ -52,8 +52,11 @@ def text_of(d):
 
 
 def _children(d):
+    # A container's `children` list when it has one; otherwise, or when that
+    # list is empty (an ImageButton keeps its images as state children and
+    # reports them only through visit(); launch 20, 2026-09-05), the visit.
     kids = getattr(d, "children", None)
-    if kids is None:
+    if not kids:
         try:
             kids = [k for k in d.visit() if k is not None]
         except Exception:
@@ -88,16 +91,38 @@ def _layout(d):
 class Walk(object):
     """One screen's walk into a builder."""
 
-    def __init__(self, builder, screen_name, screen_displayable):
+    def __init__(self, builder, screen_name, screen_displayable, tune=None):
         self.b = builder
         self.name = screen_name
         self.sd = screen_displayable
+        self.tune = tune
         self.ordinal = 0
         self.box_ordinal = 0
         self.texts = []              # every rendered plain text, in walk order
         self.entry = []              # prose before the screen's first control (spoken once on entry)
         self.viewport = None
         self.nodes = []
+        self.started = False
+        self.box = None              # the innermost box being walked (id)
+        # Widgets the family keeps out of the walk (the dialogue texts, the
+        # input field) and the one it declares as the passage node, by their
+        # screen ids (renpy.display.screen.ScreenDisplayable.widgets).
+        self.exclude = set()
+        self.passage = set()
+        # A screen id names two objects (renpy/sl2/slast.py 971 to 972): the
+        # base displayable and the wrapper actually placed in the tree; both
+        # are matched (launch 21: the base alone never met the walk).
+        widgets = getattr(screen_displayable, "widgets", None) or {}
+        bases = getattr(screen_displayable, "base_widgets", None) or {}
+        if tune is not None:
+            for wid in tune.exclude_ids:
+                for w in (widgets.get(wid), bases.get(wid)):
+                    if w is not None:
+                        self.exclude.add(id(w))
+            if tune.passage_id:
+                for w in (widgets.get(tune.passage_id), bases.get(tune.passage_id)):
+                    if w is not None:
+                        self.passage.add(id(w))
 
     def run(self):
         root = self.sd.child
@@ -109,12 +134,19 @@ class Walk(object):
 
     def _walk(self, d):
         B, L, V, T = _types()
+        if id(d) in self.passage:
+            self._passage(d)
+            return
+        if id(d) in self.exclude:
+            return
         if isinstance(d, B.Bar):
             self._bar(d)
             return
         if isinstance(d, B.Button):
             self._button(d)
             return
+        if isinstance(d, B.Input):
+            return                  # the field is never prose; the graph yields to it
         if isinstance(d, T.Text):
             self._text(d, None)
             return
@@ -132,6 +164,14 @@ class Walk(object):
             self._walk(k)
 
     def _box(self, d):
+        outer = self.box
+        self.box = id(d)
+        try:
+            self._box_inner(d)
+        finally:
+            self.box = outer
+
+    def _box_inner(self, d):
         B, L, V, T = _types()
         kids = _children(d)
         if _layout(d) == "horizontal":
@@ -180,7 +220,13 @@ class Walk(object):
             self.b.push_context(u"", key=("box", self.name, self.box_ordinal))
             pushed += 1
         last_in_box = None          # the control most recently declared by this box's children
+        vertical = _layout(d) == "vertical"
         for i, k in enumerate(kids):
+            if id(k) in self.passage:
+                self._passage(k)
+                continue
+            if id(k) in self.exclude or isinstance(k, B.Input):
+                continue
             label = self._label_text(k)
             if label is not None:
                 nxt = kids[i + 1] if i + 1 < len(kids) else None
@@ -195,10 +241,14 @@ class Walk(object):
                     pushed += 1
                     last_in_box = None
                 else:
-                    self._text_heading(label, last_in_box)
+                    self._text_heading(label, last_in_box if vertical else None)
                 continue
             if isinstance(k, T.Text):
-                self._text(k, last_in_box)
+                # Text under a control rides it only inside a vertical box (the
+                # difficulty descriptions); in a fixed container the text is
+                # laid out anywhere (the HUD's tooltip frame after its
+                # buttons, launch 18) and is watched instead.
+                self._text(k, last_in_box if vertical else None)
                 continue
             bar = self._lone_bar(k)
             before = len(self.nodes)
@@ -240,6 +290,9 @@ class Walk(object):
         cleaned, _flags = transcode.clean(raw)
         if not cleaned:
             return
+        if self.tune is not None and self.tune.prose_as_items:
+            self._prose_item(cleaned, d)
+            return
         self.texts.append(cleaned)
         if after is not None:
             _attach_detail(after, cleaned)
@@ -248,11 +301,52 @@ class Walk(object):
 
     def _text_heading(self, text, after):
         """A heading-shaped text with no control after it: placed like any text."""
+        if self.tune is not None and self.tune.prose_as_items:
+            self._prose_item(text, None)
+            return
         self.texts.append(text)
         if after is not None:
             _attach_detail(after, text)
         elif not self.nodes:
             self.entry.append(text)
+
+    def _prose_item(self, text, d):
+        """A rendered text as a read-only item (generic screens, ruled
+        2026-09-05 as the rough shape): its label is the text; its widget,
+        for the mirror, the enclosing viewport when there is one."""
+        self.ordinal += 1
+        sid = (self.name, self.ordinal)
+        node = self.b.add_item(ControlId.referenced(("prose", hash(text)), sid),
+                               Vtable([Part.static(text, KIND_LABEL)]))
+        if node is not None:
+            node.prose = True
+            node.tooltip_text = None
+        self._stamp(node, self.viewport if self.viewport is not None else d)
+
+    def _passage(self, d):
+        """The passage as a read-only node at the top of the story stop (ruled
+        2026-09-05): its label is the rendered dialogue text, its widget the
+        viewport that holds it, so the mirror seats the engine's focus there."""
+        raw = text_of(d)
+        if raw is None:
+            raw = _first_text(d, 4)          # the id's wrapper around the Text
+        text, _flags = transcode.clean(raw) if raw else (u"", set())
+        if not text:
+            return
+        self.ordinal += 1
+        sid = (self.name, self.ordinal)
+        # In a silent level of its own, so it never shares an "n of m" count
+        # with a lone row at the top of the stop (launch 23: "2 of 2").
+        self.b.push_context(u"", key=("passage", self.name))
+        try:
+            node = self.b.add_item(ControlId.referenced(("passage", hash(text)), sid),
+                                   Vtable([Part.static(text, KIND_LABEL)]))
+        finally:
+            self.b.pop_context()
+        if node is not None:
+            node.passage = True
+            node.tooltip_text = None
+        self._stamp(node, self.viewport if self.viewport is not None else d)
 
     def _label_text(self, d):
         """A heading: a `label` (a Window, not a Button, holding exactly one
@@ -261,6 +355,8 @@ class Walk(object):
         advanced difficulty page, screens.rpy 1130 onward). Returns its cleaned
         text, or None. A longer text is prose and stays a text."""
         B, L, V, T = _types()
+        if isinstance(d, B.Input):
+            return None
         if isinstance(d, T.Text):
             raw = text_of(d)
             if not raw or u"\n" in raw:
@@ -313,9 +409,16 @@ class Walk(object):
             if not getattr(d, "focusable", False):
                 return False
             # A bar with no BarValue is a viewport's scrollbar (the `scrollbars`
-            # property, game_menu at screens.rpy 1389 to 1407): the engine's own
-            # scrolling, not a control (fifth launch, 2026-09-05).
-            return getattr(d, "value", None) is not None
+            # property, game_menu at screens.rpy 1389 to 1407), and so is one
+            # whose value is a scroll value (`vbar value YScrollValue("dialogue")`,
+            # nvlchoices.rpy 3041 to 3046; launch 18): the engine's own
+            # scrolling, not a control.
+            value = getattr(d, "value", None)
+            if value is None:
+                return False
+            if value.__class__.__name__ in ("YScrollValue", "XScrollValue"):
+                return False
+            return True
         if isinstance(d, B.Button):
             # An insensitive button is declared too, carrying "disabled": the
             # engine clears its focusable flag before this walk (Button
@@ -325,7 +428,12 @@ class Walk(object):
             raw = _first_text(d)
             text, _flags = transcode.clean(raw) if raw else (u"", set())
             if not text and backing.key_for(d.action) == ("nullaction",):
-                return False        # a spacer button
+                # A spacer: no words, no picture, no tooltip (the blank
+                # buttons on the advanced difficulty page). A NullAction
+                # image button with a tooltip is a HUD panel or the active
+                # attitude and is a control (launch 17, 2026-09-05).
+                if tooltip_text_of(d) is None and image_filename(d) is None:
+                    return False
         return True
 
     # ---- nodes ----
@@ -335,6 +443,37 @@ class Walk(object):
             return
         raw = _first_text(d)
         text, flags = transcode.clean(raw) if raw else (u"", set())
+        detail = None
+        tooltip_text = None
+        clock = None
+        image_active = False
+        if not raw:
+            # An image button draws no text: its label is its own hover tooltip,
+            # resolved as the game resolves it at render (ruled 2026-09-05);
+            # the clock button's tooltip is the word "clock" and its label is
+            # the clock text composed as the frame composes it.
+            tip = tooltip_text_of(d)
+            fname = image_filename(d)
+            image_active = bool(fname and u"_active" in fname)
+            if tip == u"clock" and self.tune is not None and self.tune.hud:
+                from vigil.families import play
+                clock = play.clock_from_image(fname)
+                if clock is None:
+                    # Past dusk the face carries no quarter number (the
+                    # screen's chain ends at the day's length, screens.rpy
+                    # 3570): the same two variables the screen reads, logged once.
+                    clock = play.clock_from_store()
+                if clock is not None:
+                    text = play.clock_label(clock[0], clock[1])
+                    tooltip_text = text
+            elif tip:
+                resolved = resolve(tip, self.sd)
+                lines = resolved.split(u"\n")
+                text, tflags = transcode.clean(lines[0])
+                if len(lines) > 1:
+                    detail, _f = transcode.clean(u"\n".join(lines[1:]))
+                tooltip_text, _f = transcode.clean(resolved)
+                _log_tooltip_label_once()
         self.ordinal += 1
         sid = (self.name, self.ordinal)
         ref = backing.key_for(d.action)
@@ -342,10 +481,17 @@ class Walk(object):
             # A NullAction row's only identity is its sentence.
             ref = ("null", text) if text else None
         parts = [Part.static(text, KIND_LABEL)]
+        if not text:
+            # No rendered text and no tooltip (the wait screen's closing
+            # arrow, screens.rpy 4951): the role word alone, the invariant
+            # confirmed 2026-09-05; never a file name or a backing key.
+            parts.append(Part.static(lexicon.get(u"role.button"), KIND_ROLE))
         widget = d
 
         def selected():
             try:
+                if image_active:
+                    return lexicon.get(u"qual.selected")
                 if widget.is_selected() and selected_visible(widget):
                     return lexicon.get(u"qual.selected")
             except Exception:
@@ -353,7 +499,7 @@ class Walk(object):
             return None
         parts.append(Part(selected, False, KIND_SELECTED))
 
-        disabled = u"disabled" in flags
+        disabled = u"disabled" in flags or grey_style(d)
 
         def enabled():
             try:
@@ -364,7 +510,27 @@ class Walk(object):
             return None
         parts.append(Part(enabled, False, KIND_ENABLED))
 
+        if hint_style(d):
+            parts.append(Part.static(lexicon.get(u"qual.hint"), "hint"))
+        if detail:
+            parts.append(Part.static(detail, "detail"))
+
         node = self.b.add_item(ControlId.referenced(ref, sid), Vtable(parts))
+        if node is not None:
+            node.tooltip_text = tooltip_text
+            node.clock = clock
+            node.hud = bool(self.tune is not None and self.tune.hud and self.name == "characterstatus")
+            if (self.tune is not None and self.tune.start_pred is not None and not self.started
+                    and self.tune.start_pred(d)):
+                # The landing is the first control of the box holding the
+                # first row, so a greyed first row still lands first.
+                first = node
+                for n in self.nodes:
+                    if getattr(n, "box", None) == self.box and not getattr(n, "passage", False):
+                        first = n
+                        break
+                self.b.set_start(first.id)
+                self.started = True
         self._stamp(node, d)
 
     def _bar(self, d, label=None):
@@ -400,7 +566,94 @@ class Walk(object):
         node.widget = d
         node.screen = self.sd
         node.viewport = self.viewport
+        node.box = self.box
         self.nodes.append(node)
+
+
+_tooltip_label_logged = [False]      # log-once, exempt from host.reset
+
+
+def _log_tooltip_label_once():
+    if not _tooltip_label_logged[0]:
+        _tooltip_label_logged[0] = True
+        log.note(u"walker: image-button labels read from their hover tooltips, resolved in the screen scope (backing read, ruled 2026-09-05)")
+
+
+def tooltip_text_of(d):
+    """The value a button's hovered Tooltip action would set (the game's
+    `tt.Action("...")` idiom, 00action_other.rpy 313 to 364), or None."""
+    hovered = getattr(d, "hovered", None)
+    if hovered is None:
+        return None
+    if not isinstance(hovered, (list, tuple)):
+        hovered = [hovered]
+    for a in hovered:
+        if hasattr(a, "tooltip") and hasattr(a, "value"):
+            v = a.value
+            if isinstance(v, str):
+                v = v.decode("utf-8", "replace")
+            if isinstance(v, unicode):
+                return v
+    return None
+
+
+def resolve(text, sd):
+    """The game's own substitution in the screen's scope (renpy.substitute,
+    exports.py 3665), the way Text.set_text resolves the same string at
+    render (TEXT_PIPELINE.md, "The one resolver")."""
+    try:
+        import renpy.exports
+        scope = getattr(sd, "scope", None)
+        return renpy.exports.substitute(text, scope=scope)
+    except Exception:
+        log.exc(u"walker.resolve")
+        return text
+
+
+def image_filename(d, depth=8):
+    """The file name of the image a button draws (renpy.display.im.Image
+    .filename), found through Transform and container wrappers; or None."""
+    if d is None or depth < 0:
+        return None
+    fn = getattr(d, "filename", None)
+    if isinstance(fn, basestring):
+        return fn if isinstance(fn, unicode) else fn.decode("utf-8", "replace")
+    for k in _children(d):
+        fn = image_filename(k, depth - 1)
+        if fn:
+            return fn
+    return None
+
+
+def grey_style(button):
+    """Whether the button's text is drawn in a disabled grey through its style
+    rather than a colour tag (the nvl_button2 rows, nvlchoices.rpy 3077 and
+    the style census at 3127)."""
+    try:
+        t = _first_text_widget(button)
+        if t is None:
+            return False
+        st = t.style.copy()
+        st.set_prefix("idle_")
+        c = st.color
+        if c is None:
+            return False
+        hexcol = u"#%02x%02x%02x" % (int(c[0]), int(c[1]), int(c[2]))
+        return hexcol in transcode.DISABLED_COLOURS
+    except Exception:
+        return False
+
+
+def hint_style(button):
+    """A quick-menu button in the tutorial style while a hint is pending
+    (screens.rpy 187 to 216; styles quicktutorial and quick2 at 604 to 612)."""
+    try:
+        name = getattr(button.style, "name", None)
+        if name and (name[0].startswith("quicktutorial") or name[0].startswith("quick2")):
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def _attach_detail(node, text):

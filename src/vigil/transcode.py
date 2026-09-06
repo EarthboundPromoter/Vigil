@@ -20,10 +20,22 @@
 # Input must be unicode (the engine's tokenizer under Python 2.7 takes the
 # compat text type; SPEECH_PROOF.md, extras.py 25).
 
+import re
+
 from vigil import lexicon
 from vigil import log
 
 DISABLED_COLOUR = u"#6a6a6a"
+# The two greys the game draws a disabled control in: #6a6a6a everywhere
+# (TRANSCODE_AUDIT.md, 525 sites) and #4c4c4c on the quick menu's greyed Sleep
+# (screens.rpy 292). Slice 2, 2026-09-05.
+DISABLED_COLOURS = frozenset([u"#6a6a6a", u"#4c4c4c"])
+
+# "n/m" as the game writes a value over its maximum ("Vitality: 3/4",
+# "[mana]/5 pneuma left.") is spoken as "n of m" (the table's hud.value
+# entry: "the composer's number rule"). Only a bare fraction between two
+# numbers, never part of a longer token.
+_N_OF_M = re.compile(r"(?<![\w/])(\d+)/(\d+)(?![\w/])", re.UNICODE)
 
 # {image=name} -> lexicon key. Only icons the table names; anything else is
 # silence plus one log line.
@@ -78,7 +90,7 @@ def clean(text):
             out.append(val)
             n = len(val.strip())
             total += n
-            if colours and colours[-1] == DISABLED_COLOUR:
+            if colours and colours[-1] in DISABLED_COLOURS:
                 grey += n
         elif kind == ts.TAG:
             close = val.startswith(u"/")
@@ -100,7 +112,16 @@ def clean(text):
 
     if total and grey >= total:
         flags.add(u"disabled")
-    return _breaks(u"".join(out)), flags
+    return _breaks(_n_of_m(u"".join(out))), flags
+
+
+def _n_of_m(text):
+    def sub(m):
+        return lexicon.get(u"pos.n_of_m", n=m.group(1), m=m.group(2))
+    try:
+        return _N_OF_M.sub(sub, text)
+    except Exception:
+        return text
 
 
 def _image_word(arg):
@@ -136,7 +157,7 @@ def _breaks(text):
         for s in segs:
             if not out:
                 out = s
-            elif out[-1] in _SENTENCE_END:
+            elif _ends_sentence(out):
                 out = out + u" " + s
             elif s[0].isupper():
                 out = out + u". " + s
@@ -148,11 +169,28 @@ def _breaks(text):
     for p in spoken:
         if not out:
             out = p
-        elif out[-1] in _SENTENCE_END:
+        elif _ends_sentence(out):
             out = out + u" " + p
         else:
             out = out + u". " + p
     return u" ".join(out.split())
+
+
+_CLOSERS = u"\"\u201d\u2019'\u00bb)"
+
+
+def ends_sentence(text):
+    return _ends_sentence(text)
+
+
+def _ends_sentence(text):
+    """Whether text ends a sentence: closing punctuation, allowing closing
+    quotation marks or a bracket after it ('...by yourself!”' ends one;
+    launch 16 spoke a stray period after such a quote)."""
+    t = text.rstrip()
+    while t and t[-1] in _CLOSERS:
+        t = t[:-1]
+    return bool(t) and t[-1] in _SENTENCE_END
 
 
 def census(samples=None):

@@ -5,22 +5,35 @@
 # per focus change whatever caused it (the umbrella effect), through the
 # composer and the speech service.
 #
+# Slice 2 (2026-09-05) adds the story loop: the passage spoken at its join
+# (show_done) as prose; the archive lines and notifications as status, queued
+# behind it (R5c, hold-and-flush); a fresh story state per menu with the HUD
+# and quick-menu Tab memory carried across (R9); the clock spoken on every
+# change of the drawn face; the yield to an editable field with the typing
+# echo; the status summary (Ctrl+S).
+#
 # State: one GraphState per family, created on first entry and dropped when
 # the family leaves (the source keeps one per live screen; a popped screen's
-# state is dropped). reset() voids everything and is the one place every cache
+# state is dropped; the main menu keeps its own so Escape returns where the
+# player was). reset() voids everything and is the one place every cache
 # that shapes speech is listed (ruled 2026-09-05: cache nothing across loads;
 # amended at the slice 1 checkpoint: log-once flags and dev-only holders are
-# exempt and each says so at its definition: pump's launch flags, title's
-# reported set, lexicon's and transcode's unknown sets, walker's fallback
-# flag, the journal ring).
+# exempt and each says so at its definition: pump's launch flags, families'
+# and walker's log-once flags, lexicon's and transcode's unknown sets, the
+# journal ring).
 
 from vigil import composer
+from vigil import families
 from vigil import journal
+from vigil import keys
 from vigil import lexicon
 from vigil import log
 from vigil import mirror
 from vigil import service
-from vigil.families import title
+from vigil import speech
+from vigil import transcode
+from vigil import walker
+from vigil.families import play
 from vigil.graph import KeyGraph, State, announcer
 from vigil.graph.types import UP, DOWN, LEFT, RIGHT, KIND_SELECTED, KIND_ENABLED
 
@@ -28,6 +41,8 @@ _DIRS = {"up": UP, "down": DOWN, "left": LEFT, "right": RIGHT}
 
 _states = {}            # family key -> State
 _family = None          # current family key
+_names = []             # the screens the current family declares
+_tune = None            # the current family's Tune
 _declared = None        # the last Declared for the current family
 _graph = None
 _last_spoken = None     # signature last announced
@@ -35,14 +50,24 @@ _last_node = None       # the node last announced (for the path diff)
 _last_texts = None      # rendered texts at the previous boundary (None = first pass)
 _last_keys = None       # structural keys of the controls at the previous boundary
 _last_tooltip = None    # the last text spoken beside the focus (entry prose or a tooltip)
+# Slice 2.
+_last_passage_raw = None    # the passage's rendered text as the widget holds it (markup and all)
+_last_passage_text = None   # the same, transcoded
+_prose_pending = False      # a passage was queued since the last boundary: the landing queues behind it
+_prev_row_label = None      # the story row that was current when its state was dropped (the echo dedupe)
+_clock_last = None          # (daylength, quarters) of the drawn clock face at the previous boundary
+_day_last = None
 
 
 def reset(*_args):
     """Void every cache that shapes speech. Registered on after-load and start,
     and called by attach on the engine's reload."""
-    global _family, _declared, _graph, _last_spoken, _last_node, _last_texts, _last_keys, _last_tooltip
+    global _family, _names, _tune, _declared, _graph, _last_spoken, _last_node, _last_texts, _last_keys, _last_tooltip
+    global _last_passage_raw, _last_passage_text, _prose_pending, _prev_row_label, _clock_last, _day_last
     _states.clear()
     _family = None
+    _names = []
+    _tune = None
     _declared = None
     _graph = None
     _last_spoken = None
@@ -50,33 +75,56 @@ def reset(*_args):
     _last_texts = None
     _last_keys = None
     _last_tooltip = None
-    _names[:] = []
+    _last_passage_raw = None
+    _last_passage_text = None
+    _prose_pending = False
+    _prev_row_label = None
+    _clock_last = None
+    _day_last = None
     log.note(u"host: reset")
 
 
 def _render():
     global _declared
-    _declared = title.declare(_names)
+    _declared = families.declare(_names, _tune if _tune is not None else families.GENERIC)
     return _declared.render
 
 
-_names = []
+def _is_play(key):
+    return isinstance(key, tuple) and len(key) > 0 and key[0] in ("story", "input")
 
 
-def _enter(key, names):
+def _enter(key, names, tune):
     """Switch to a family (creating its state) or leave every family."""
-    global _family, _graph, _last_spoken, _last_node, _last_texts, _last_keys, _last_tooltip, _names
+    global _family, _names, _tune, _graph, _last_spoken, _last_node, _last_texts, _last_keys, _last_tooltip
+    global _prev_row_label
     if key == _family:
         return False
+    old_state = _states.get(_family) if _family is not None else None
+    if _is_play(_family) and _graph is not None:
+        # The row that was current when this menu ends is the one the player
+        # activated: its archive echo is not spoken (ruled 2026-09-05).
+        try:
+            cur = _graph.current_node
+            _prev_row_label = None
+            if cur is not None and not getattr(cur, "passage", False):
+                _prev_row_label = announcer.first_part_text(cur)
+        except Exception:
+            _prev_row_label = None
     if _family is not None and _family in _states and key is not None:
         # Leaving a family drops its state (a popped screen); the main menu
         # keeps its state so Escape back to it lands where the player was.
         if _family != "main_menu":
             _states.pop(_family, None)
+    play_to_play = _is_play(_family) and _is_play(key)
     _family = key
     _names = list(names or [])
-    _last_spoken = None
-    _last_node = None
+    _tune = tune
+    if not play_to_play:
+        # Between menus the differ keeps its memory, so a transition
+        # interaction that still shows the old rows re-speaks nothing.
+        _last_spoken = None
+        _last_node = None
     _last_texts = None
     _last_keys = None
     _last_tooltip = None
@@ -86,8 +134,14 @@ def _enter(key, names):
     state = _states.get(key)
     if state is None:
         state = _states[key] = State()
+        if old_state is not None and tune is not None:
+            # A fresh story state per menu (R9); the HUD and quick-menu stops
+            # keep their Tab memory across it.
+            for stop in tune.carry_stops:
+                if stop in old_state.stop_memory:
+                    state.stop_memory[stop] = old_state.stop_memory[stop]
     _graph = KeyGraph(_render, state)
-    log.note(u"host: family %s" % key)
+    log.note(u"host: family %r" % (key,))
     return True
 
 
@@ -95,30 +149,70 @@ def boundary(announce_pass=False):
     """The pump's graph pass at an interaction boundary. announce_pass is True
     on the one pass where Vigil announced itself just before (the stamp or the
     reload line): what this pass speaks then queues behind that line instead
-    of interrupting it (ruled 2026-09-05, that pass only)."""
-    global _last_texts, _last_keys
-    fam = title.eligible()
+    of interrupting it (ruled 2026-09-05, that pass only). A passage queued
+    since the last boundary has the same effect: the landing queues behind
+    the prose (R5b)."""
+    global _last_texts, _last_keys, _prose_pending
+    from vigil import attach
+    fam = families.eligible(attach.S["interactions"])
     if fam is None:
-        _enter(None, None)
+        _enter(None, None, None)
+        _prose_pending = False
         return
-    key, names = fam
-    entered = _enter(key, names)
+    key, names, tune = fam
+    entered = _enter(key, names, tune)
+    hold = announce_pass or _prose_pending
+    if _prose_pending:
+        # A new passage means a new menu (R9: every new menu lands on the
+        # first row with its count), even when that row is the same sentence
+        # the previous menu also began with (launch 16, 2026-09-05).
+        _forget_spoken()
+    _prose_pending = False
     if not _graph.rerender():
+        # Nothing declarable (a screen of text alone): its prose still speaks.
+        if entered and _declared is not None and _declared.entry:
+            _speak_entry(list(_declared.entry), interrupt=not hold)
+        _clock_check()
         return
 
-    # The engine moved first (the mouse, a restart substitution): follow it.
-    _follow_engine()
+    editing = bool(tune.yield_to_input and keys.input_active())
+    if not editing and not entered:
+        # The engine moved first (the mouse, a restart substitution): follow
+        # it. Not on entry: a new menu lands where its family says (R9, the
+        # first row), and the engine's own focus there is its positional
+        # carry-over from the previous screen (EVENT_MODEL.md; launch 22
+        # landed on the ninth row of a new list that way).
+        _follow_engine()
 
     node = _graph.current_node
-    if node is None:
-        return
-    _seat(node)
+    if keys.DEV and entered and _declared is not None:
+        try:
+            r = _declared.render
+            log.note(u"dev: entry %r start=%r landing=%r no_landing=%r nodes=%r" % (
+                key, getattr(r, "start_key", None), node.id if node is not None else None,
+                _declared.no_landing,
+                [(announcer.first_part_text(n) or u"")[:24] for n in _declared.nodes][:12]))
+        except Exception:
+            log.exc(u"host.dev-entry")
     has_entry = bool(entered and _declared is not None and _declared.entry)
     if has_entry:
         # Prose before the screen's first control, once, before the landing
         # (ruled 2026-09-05; never the whole screen).
-        _speak_entry(list(_declared.entry), interrupt=not announce_pass)
-    _announce(node, interrupt=not has_entry and not announce_pass)
+        _speak_entry(list(_declared.entry), interrupt=not hold)
+    if node is not None and not editing:
+        _seat(node, at_boundary=True)
+        if getattr(node, "passage", False) or (entered and _declared.no_landing):
+            # The passage node is never an automatic landing: its text was
+            # spoken at its join, and a pause or a re-show that leaves it as
+            # the only node must not read it again. It speaks when the
+            # player moves to it (Up from the first row) or hovers it. A
+            # story screen with no rows yet (the opening pause) lands
+            # nowhere aloud either.
+            _mark_spoken(node)
+        else:
+            _announce(node, interrupt=not has_entry and not hold)
+
+    _clock_check()
 
     # Rendered text that appeared since the last boundary of this family while
     # the set of controls stayed the same: the game answering a highlight (its
@@ -126,22 +220,24 @@ def boundary(announce_pass=False):
     # "One hover is two interactions"). When the control set changed, the page
     # was rebuilt by an activation and the landing is the whole utterance
     # (ruled 2026-09-05: the diff we voice is the diff that matters; never a
-    # dump of everything that changed).
+    # dump of everything that changed). A frame whose text the landing already
+    # spoke as the node's own tooltip label is not repeated (ruled 2026-09-05).
     texts = list(_declared.texts) if _declared is not None else []
-    keys = frozenset(n.id.key for n in _declared.nodes) if _declared is not None else frozenset()
-    if _last_texts is not None and not entered and keys == _last_keys:
+    keyset = frozenset(n.id.key for n in _declared.nodes) if _declared is not None else frozenset()
+    if _last_texts is not None and not entered and keyset == _last_keys:
         seen = set(_last_texts)
-        new = [t for t in texts if t not in seen]
+        own = getattr(node, "tooltip_text", None) if node is not None else None
+        new = [t for t in texts if t not in seen and t != own]
         if new:
             _speak_appeared(new)
     _last_texts = texts
-    _last_keys = keys
+    _last_keys = keyset
 
 
 def _speak_appeared(new):
     global _last_tooltip
     for t in new:
-        service.say(t, False, u"appeared")
+        service.say(t, False, u"appeared", service.FOLLOW)
     _last_tooltip = new[-1]
 
 
@@ -150,7 +246,7 @@ def _speak_entry(texts, interrupt=True):
     text = u" ".join(t for t in texts if t)
     if not text:
         return
-    service.say(text, interrupt, u"entry")
+    service.say(text, interrupt, u"entry", service.PROSE)
     _last_tooltip = text
 
 
@@ -197,13 +293,74 @@ def on_engine_focus(widget):
         return
     if _graph.focus(node.id):
         _moved()
+        if getattr(node, "passage", False):
+            # A pointer over the prose moves the cursor there silently; the
+            # passage is read again only when the player asks (Up, Ctrl+Space).
+            _mark_spoken(node)
+            return
         _announce(_graph.current_node, interrupt=True)
         service.flush()
 
 
-def _seat(node):
+_storm = {"times": [], "tripped": 0, "logged": False}
+
+
+def _storm_check():
+    """A safety net: forty boundaries inside one second means the interaction
+    is restarting itself; seating stops for that interaction and the log says
+    so once (launch 18, 2026-09-05)."""
+    import time
+    from vigil import attach
+    now = time.time()
+    t = _storm["times"]
+    t.append(now)
+    if len(t) > 40:
+        del t[:-40]
+    if len(t) == 40 and now - t[0] < 1.0:
+        if _storm["tripped"] != attach.S["interactions"]:
+            _storm["tripped"] = attach.S["interactions"]
+            if not _storm["logged"]:
+                _storm["logged"] = True
+            log.note(u"host: restart storm (40 boundaries in %.2fs); seating suspended for this interaction" % (now - t[0]))
+        return True
+    return _storm["tripped"] == attach.S["interactions"]
+
+
+_seat_trace = [0]
+
+
+def _seat(node, at_boundary=False):
+    if at_boundary:
+        if _storm_check():
+            return
+        w = mirror.focused()
+        if w is not None and w is not node.widget and (_declared is None or id(w) not in _declared.by_widget):
+            # The engine holds focus on something that is not one of Vigil's
+            # items: its placeless default (a say or pause behaviour, which
+            # before_interact reasserts after every restart), or the widget
+            # under a resting mouse. A seat now would be undone at the next
+            # pass, and the seat itself runs the widget's hovered actions,
+            # whose SetVariable restarts the interaction: that alternation
+            # was the launch 18 storm. The engine's choice stands until the
+            # player moves (a key operation seats regardless).
+            return
+        if keys.DEV and _seat_trace[0] < 12:
+            # Dev-only: who holds the engine's focus when Vigil finds its
+            # seat undone at a boundary (the launch 18 storm).
+            try:
+                w = mirror.focused()
+                if w is not node.widget:
+                    _seat_trace[0] += 1
+                    import renpy
+                    ev = renpy.display.interface.last_event
+                    log.note(u"seat-trace: cursor %r widget %r; engine focus %r (name %r); last_event %r; start_interact %r" % (
+                        node.id, node.widget, w, getattr(w, "full_focus_name", None),
+                        getattr(ev, "type", None), renpy.display.interface.start_interact))
+            except Exception:
+                log.exc(u"host.seat-trace")
     ok = mirror.seat(node.widget, getattr(node, "screen", None))
-    if not ok:
+    if not ok and not getattr(node, "prose", False) and not getattr(node, "passage", False):
+        # A prose item seats best-effort (the engine focuses no text).
         log.note(u"host: seat failed for %r" % (node.id,))
     mirror.scroll_into_view(node.widget, getattr(node, "viewport", None))
 
@@ -225,6 +382,19 @@ def _signature(node):
     return (node.id.key, node.id.reference, announcer.first_part_text(node), tuple(quals))
 
 
+def _forget_spoken():
+    global _last_spoken, _last_node
+    _last_spoken = None
+    _last_node = None
+
+
+def _mark_spoken(node):
+    """Treat the node as announced without speaking it."""
+    global _last_spoken, _last_node
+    _last_spoken = _signature(node)
+    _last_node = node
+
+
 def _announce(node, interrupt):
     global _last_spoken, _last_node
     if node is None:
@@ -242,18 +412,232 @@ def _announce(node, interrupt):
     text = composer.utterance(levels)
     _last_spoken = sig
     _last_node = node
+    tip = getattr(node, "tooltip_text", None)
+    if tip:
+        # A node labelled from its own tooltip: Ctrl+T repeats that text.
+        global _last_tooltip
+        _last_tooltip = tip
     journal.add("focus", text, key=repr(node.id))
-    service.say(text, interrupt, u"focus")
+    service.say(text, interrupt, u"focus", service.NAV)
+
+
+# ---- the story joins (slice 2) ----
+
+def on_passage_shown():
+    """The character callback's show_done: the passage widget exists
+    (00nvl_mode.rpy 201, the current entry's "what"). Spoken as prose,
+    interrupting; the landing that follows at the boundary queues behind."""
+    global _last_passage_raw, _last_passage_text, _prose_pending
+    import renpy.exports as rx
+    w = None
+    try:
+        w = rx.get_widget("nvl", "what", "screens")
+    except Exception:
+        w = None
+    if w is None:
+        try:
+            w = rx.get_widget("say", "what", "screens")
+        except Exception:
+            w = None
+    raw = walker.text_of(w) if w is not None else None
+    if not raw:
+        return
+    text, _flags = transcode.clean(raw)
+    if not text:
+        return
+    _last_passage_raw = raw
+    _last_passage_text = text
+    _prose_pending = True
+    journal.add("passage", text)
+    service.say(text, True, u"passage", service.PROSE)
+
+
+def on_history(h):
+    """Every archive entry (character.py 1377 to 1380): the stat, quest,
+    journal, quarrel, ration, and season lines the game writes only to the
+    archive speak as status; the passage's own entry and the echo of the row
+    just activated do not (ruled 2026-09-05)."""
+    raw = getattr(h, "what", None)
+    if not raw:
+        return
+    if isinstance(raw, str):
+        raw = raw.decode("utf-8", "replace")
+    if raw == _last_passage_raw:
+        return
+    text, _flags = transcode.clean(raw)
+    if not text:
+        return
+    if text == _last_passage_text:
+        return
+    cur_label = None
+    try:
+        if _graph is not None and _graph.current_node is not None:
+            cur_label = announcer.first_part_text(_graph.current_node)
+    except Exception:
+        cur_label = None
+    # The game writes the echo as "- <the row's sentence>" (launch 16).
+    if _echo_key(text) in (_echo_key(_prev_row_label), _echo_key(cur_label)):
+        journal.add("archive", text, skipped=u"echo of the chosen row")
+        return
+    journal.add("archive", text)
+    service.say(text, False, u"archive", service.STATUS)
+
+
+def _echo_key(text):
+    """A row's sentence and its archive echo compared alike: leading dashes,
+    bullets, and spaces dropped, trailing punctuation dropped."""
+    if not text:
+        return None
+    t = text.strip()
+    while t and t[0] in u"-–—*• ":
+        t = t[1:]
+    return t.strip().rstrip(u".!?… ").lower() or None
+
+
+def on_notify(message):
+    """config.notify (exports.py 3318): the message, verbatim, as status."""
+    if message is None:
+        return
+    if isinstance(message, str):
+        message = message.decode("utf-8", "replace")
+    text, _flags = transcode.clean(unicode(message))
+    if not text:
+        return
+    journal.add("notify", text)
+    service.say(text, False, u"notify", service.STATUS)
+
+
+def on_input_edit(old, new):
+    """Input.update_text (behavior.py 1377): what changed speaks at once, the
+    character typed or the character deleted (ruled 2026-09-05)."""
+    try:
+        if not isinstance(old, unicode):
+            old = unicode(old)
+        if not isinstance(new, unicode):
+            new = unicode(new)
+        i = 0
+        n = min(len(old), len(new))
+        while i < n and old[i] == new[i]:
+            i += 1
+        if len(new) > len(old):
+            what = new[i:i + (len(new) - len(old))]
+        elif len(old) > len(new):
+            what = old[i:i + (len(old) - len(new))]
+        else:
+            what = new[i:i + 1]
+        if what == u" ":
+            what = lexicon.get(u"key.space")
+        if not what:
+            return
+        journal.add("typing", what)
+        ok = speech.speak(what, True)
+        log.note(u"say %r interrupt=True accepted=%r (typing)" % (what, ok))
+    except Exception:
+        log.exc(u"host.on_input_edit")
+
+
+def _clock_check():
+    """The clock: every change of the drawn face speaks (ruled 2026-09-05),
+    as the elapsed time then the current time; the day lines only on a day
+    rollover. First sight of the clock in a launch or after a load is silent."""
+    global _clock_last, _day_last
+    if _declared is None:
+        return
+    node = None
+    for n in _declared.nodes:
+        if getattr(n, "clock", None):
+            node = n
+            break
+    if node is None:
+        return
+    dl, q = node.clock
+    day, deadline = play.day_state()
+    if _clock_last is None:
+        _clock_last = (dl, q)
+        _day_last = day
+        return
+    if (dl, q) == _clock_last and day == _day_last:
+        return
+    t = play.time_text(dl, q, day, deadline)
+    if day != _day_last:
+        sep = u" " if transcode.ends_sentence(t) else u". "
+        text = (t + sep + play.day_text(day, deadline)).strip()
+    else:
+        dq = q - _clock_last[1] if dl == _clock_last[0] else 0
+        el = play.elapsed_text(dq)
+        text = lexicon.get(u"clock.advance", elapsed=el, time=t) if el else t
+    _clock_last = (dl, q)
+    _day_last = day
+    journal.add("clock", text)
+    service.say(text, False, u"clock", service.STATUS)
+
+
+def _summary():
+    """Ctrl+S: every HUD value in HUD order (the clock node carries the clock
+    text), the table's status.summary; nothing when no HUD is up."""
+    if _declared is None:
+        return
+    lines = []
+    for n in _declared.nodes:
+        if not getattr(n, "hud", False):
+            continue
+        label = announcer.first_part_text(n) or u""
+        detail = u""
+        for p in n.vtable.parts:
+            if p.kind == "detail":
+                detail = p.resolve() or u""
+        if detail:
+            sep = u" " if transcode.ends_sentence(label) else u". "
+            line = (label + sep + detail).strip()
+        else:
+            line = label
+        if line:
+            lines.append(line)
+    if not lines:
+        service.say(lexicon.get(u"nav.nothing"), True, u"summary", service.NAV)
+        return
+    text = u" ".join(l if transcode.ends_sentence(l) else l + u"." for l in lines)
+    service.say(text, True, u"summary", service.NAV)
+
+
+def _read_input():
+    """Ctrl+Space while a field is editable: "[prompt], edit, [content]"."""
+    prompt = u" ".join(_declared.entry) if _declared is not None and _declared.entry else u""
+    content = u""
+    try:
+        for name, sd, _z in families.shown_screens():
+            w = (getattr(sd, "widgets", None) or {}).get("input")
+            if w is not None:
+                content = getattr(w, "content", u"") or u""
+                break
+    except Exception:
+        log.exc(u"host._read_input")
+    if not content:
+        content = lexicon.get(u"input.empty")
+    service.say(lexicon.get(u"input.read", prompt=prompt, content=content), True, u"repeat", service.NAV)
 
 
 # ---- operations (from keys.py) ----
 
 def op(name):
     """Handle one logical key. True = consumed; False = fall through."""
-    global _last_tooltip
     if _graph is None:
         return False
     try:
+        editing = bool(_tune is not None and _tune.yield_to_input and keys.input_active())
+        if name == "summary":
+            _summary()
+            service.flush()
+            return True
+        if name == "repeat":
+            if editing:
+                _read_input()
+            else:
+                _repeat()
+            service.flush()
+            return True
+        if editing:
+            return False
         if name in _DIRS:
             d = _DIRS[name]
             node = _graph.current_node
@@ -301,10 +685,6 @@ def op(name):
                 _edge(UP if name == "first" else DOWN)
             service.flush()
             return True
-        if name == "repeat":
-            _repeat()
-            service.flush()
-            return True
         if name == "tooltip":
             service.say_now(_last_tooltip or lexicon.get(u"nav.no_tooltip"), True, u"tooltip")
             return True
@@ -318,7 +698,7 @@ def _repeat():
     """The current item in full, interrupting (Ctrl+Space; Tab with nowhere to go)."""
     if _graph.rerender() and _graph.current_node is not None:
         text = composer.utterance(announcer.compose_full(_graph.current_node))
-        service.say(text, True, u"repeat")
+        service.say(text, True, u"repeat", service.NAV)
 
 
 def _in_row(node):
@@ -328,16 +708,16 @@ def _in_row(node):
 
 def _edge(d):
     if d == UP:
-        service.say(lexicon.get(u"edge.top"), True, u"edge")
+        service.say(lexicon.get(u"edge.top"), True, u"edge", service.NAV)
     elif d == DOWN:
-        service.say(lexicon.get(u"edge.bottom"), True, u"edge")
+        service.say(lexicon.get(u"edge.bottom"), True, u"edge", service.NAV)
     elif d == LEFT:
-        service.say(lexicon.get(u"edge.row.start"), True, u"edge")
+        service.say(lexicon.get(u"edge.row.start"), True, u"edge", service.NAV)
     elif d == RIGHT:
-        service.say(lexicon.get(u"edge.row.end"), True, u"edge")
+        service.say(lexicon.get(u"edge.row.end"), True, u"edge", service.NAV)
 
 
 def install_keys():
-    from vigil import keys
-    for name in ("up", "down", "left", "right", "next_stop", "prev_stop", "first", "last", "repeat", "tooltip"):
+    for name in ("up", "down", "left", "right", "next_stop", "prev_stop", "first", "last",
+                 "repeat", "tooltip", "summary"):
         keys.handlers[name] = (lambda n=name: op(n))

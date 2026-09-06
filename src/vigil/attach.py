@@ -104,6 +104,8 @@ def install(menu_slot, reload=False):
         set_focused._vigil = True
         F.set_focused = set_focused
 
+        _install_play_joins(renpy, host)
+
         try:
             renpy.config.after_load_callbacks.append(host.reset)
         except Exception:
@@ -120,6 +122,75 @@ def install(menu_slot, reload=False):
             S["installs"], reload, in_main_menu()))
     except Exception:
         log.exc(u"attach.install")
+
+
+def _install_play_joins(renpy, host):
+    """Slice 2: the note-only joins of the story loop, each guarded (R2d).
+    The passage at the character callback's show_done, where the text widget
+    exists (character.py 655 to 660; the bridge's proven read); every archive
+    entry at the history callback (1377 to 1380); notifications through the
+    replaceable config.notify (exports.py 3318); text edits through
+    Input.update_text (behavior.py 1377). The callback lists and config.notify
+    are restored by the engine's reload and re-registered here; the Input
+    class survives it, so its wrap carries a marker and is applied once."""
+    import renpy.display.behavior as B
+
+    def on_character(event, interact=True, type=None, **kw):
+        if u"passage" in _disabled:
+            return
+        try:
+            if event == "show_done":
+                host.on_passage_shown()
+        except Exception:
+            _fail(u"passage", u"attach.character_callback")
+
+    def on_history(h):
+        if u"archive" in _disabled:
+            return
+        try:
+            host.on_history(h)
+        except Exception:
+            _fail(u"archive", u"attach.history_callback")
+
+    try:
+        renpy.config.all_character_callbacks.append(on_character)
+        renpy.config.history_callbacks.append(on_history)
+    except Exception:
+        log.exc(u"attach.play_callbacks")
+
+    try:
+        orig_notify = renpy.config.notify
+
+        def notify(message):
+            if u"notification" not in _disabled:
+                try:
+                    host.on_notify(message)
+                except Exception:
+                    _fail(u"notification", u"attach.notify")
+            return orig_notify(message)
+        notify._vigil = True
+        renpy.config.notify = notify
+    except Exception:
+        log.exc(u"attach.notify")
+
+    try:
+        if not getattr(B.Input.update_text, "_vigil", False):
+            orig_update_text = B.Input.update_text
+
+            def update_text(self, new_content, editable, check_size=False):
+                old = getattr(self, "content", None)
+                rv = orig_update_text(self, new_content, editable, check_size)
+                if u"typing" not in _disabled:
+                    try:
+                        if editable and old is not None and new_content != old:
+                            host.on_input_edit(old, new_content)
+                    except Exception:
+                        _fail(u"typing", u"attach.update_text")
+                return rv
+            update_text._vigil = True
+            B.Input.update_text = update_text
+    except Exception:
+        log.exc(u"attach.update_text")
 
 
 def in_main_menu():
