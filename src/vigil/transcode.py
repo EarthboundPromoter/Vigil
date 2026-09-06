@@ -30,6 +30,9 @@ DISABLED_COLOUR = u"#6a6a6a"
 # (TRANSCODE_AUDIT.md, 525 sites) and #4c4c4c on the quick menu's greyed Sleep
 # (screens.rpy 292). Slice 2, 2026-09-05.
 DISABLED_COLOURS = frozenset([u"#6a6a6a", u"#4c4c4c"])
+# The quick menu's tutorial text colour (quicktutorial_button_text, screens.rpy
+# 608 to 611): a button drawn in it carries "hint" (the table's button.hint).
+HINT_COLOURS = (u"#f6d6bd",)
 
 # "n/m" as the game writes a value over its maximum ("Vitality: 3/4",
 # "[mana]/5 pneuma left.") is spoken as "n of m" (the table's hud.value
@@ -145,9 +148,11 @@ def _breaks(text):
     body with no punctuation ("FRIENDLY\\nBe supportive and cordial.",
     nvlchoices.rpy 111), which reads as a sentence break, or a line wrapped by
     hand mid-sentence ("Essential for\\nthe new players.", screens.rpy), which
-    reads as a space. The next line's first letter tells them apart: a capital
-    starts a new sentence, anything else continues the old one. Whitespace
-    runs collapse."""
+    reads as a space. The next line's first character tells them apart: a
+    capital or a digit starts a new sentence (the clock frame's "Day 2" over
+    "38 days before autumn", screens.rpy 4575; launch 27 ran them together
+    and the frame was re-spoken as new text), anything else continues the
+    old one. Whitespace runs collapse."""
     text = text.replace(u"\r", u"")
     paras = [p for p in (x.strip() for x in text.split(u"\n\n")) if p]
     spoken = []
@@ -159,7 +164,7 @@ def _breaks(text):
                 out = s
             elif _ends_sentence(out):
                 out = out + u" " + s
-            elif s[0].isupper():
+            elif s[0].isupper() or s[0].isdigit():
                 out = out + u". " + s
             else:
                 out = out + u" " + s

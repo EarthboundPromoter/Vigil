@@ -141,9 +141,18 @@ def time_text(daylength, quarters, day, deadline):
 
 
 def day_text(day, deadline):
-    """The frame's day lines, spoken on a day rollover only (ruled 2026-09-05)."""
+    """The frame's day lines, spoken on a day rollover only (ruled 2026-09-05),
+    exactly as the frame draws them: nothing on or past the deadline (the
+    frame then shows only the last-day line, screens.rpy 4364 to 4378);
+    "Day N" alone in the Story difficulty, whose frame carries no autumn
+    line (game_mode == 1: 4557, 4598 to 4600; set at prologue.rpy 66 with
+    a deadline of 1000). Both found by the slice 2 board."""
     if day <= 0:
         return u""
+    if deadline and day >= deadline:
+        return u""
+    if _store("game_mode", 2) == 1:
+        return lexicon.get(u"clock.day.story", day=day)
     n = deadline - day
     if n < 0:
         n = 0

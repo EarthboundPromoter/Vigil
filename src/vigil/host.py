@@ -54,16 +54,16 @@ _last_tooltip = None    # the last text spoken beside the focus (entry prose or 
 _last_passage_raw = None    # the passage's rendered text as the widget holds it (markup and all)
 _last_passage_text = None   # the same, transcoded
 _prose_pending = False      # a passage was queued since the last boundary: the landing queues behind it
-_prev_row_label = None      # the story row that was current when its state was dropped (the echo dedupe)
 _clock_last = None          # (daylength, quarters) of the drawn clock face at the previous boundary
 _day_last = None
+_boundaries = 0             # boundaries since the last reset (tells a load from a reveal, the clock)
 
 
 def reset(*_args):
     """Void every cache that shapes speech. Registered on after-load and start,
     and called by attach on the engine's reload."""
     global _family, _names, _tune, _declared, _graph, _last_spoken, _last_node, _last_texts, _last_keys, _last_tooltip
-    global _last_passage_raw, _last_passage_text, _prose_pending, _prev_row_label, _clock_last, _day_last
+    global _last_passage_raw, _last_passage_text, _prose_pending, _clock_last, _day_last, _boundaries
     _states.clear()
     _family = None
     _names = []
@@ -78,9 +78,9 @@ def reset(*_args):
     _last_passage_raw = None
     _last_passage_text = None
     _prose_pending = False
-    _prev_row_label = None
     _clock_last = None
     _day_last = None
+    _boundaries = 0
     log.note(u"host: reset")
 
 
@@ -97,23 +97,14 @@ def _is_play(key):
 def _enter(key, names, tune):
     """Switch to a family (creating its state) or leave every family."""
     global _family, _names, _tune, _graph, _last_spoken, _last_node, _last_texts, _last_keys, _last_tooltip
-    global _prev_row_label
     if key == _family:
         return False
     old_state = _states.get(_family) if _family is not None else None
-    if _is_play(_family) and _graph is not None:
-        # The row that was current when this menu ends is the one the player
-        # activated: its archive echo is not spoken (ruled 2026-09-05).
-        try:
-            cur = _graph.current_node
-            _prev_row_label = None
-            if cur is not None and not getattr(cur, "passage", False):
-                _prev_row_label = announcer.first_part_text(cur)
-        except Exception:
-            _prev_row_label = None
-    if _family is not None and _family in _states and key is not None:
-        # Leaving a family drops its state (a popped screen); the main menu
-        # keeps its state so Escape back to it lands where the player was.
+    if _family is not None and _family in _states:
+        # Leaving a family drops its state (a popped screen, or nothing shown
+        # at all: a gap used to leave one story state behind per gap, the
+        # slice 2 board); the main menu keeps its state so Escape back to it
+        # lands where the player was.
         if _family != "main_menu":
             _states.pop(_family, None)
     play_to_play = _is_play(_family) and _is_play(key)
@@ -152,8 +143,9 @@ def boundary(announce_pass=False):
     of interrupting it (ruled 2026-09-05, that pass only). A passage queued
     since the last boundary has the same effect: the landing queues behind
     the prose (R5b)."""
-    global _last_texts, _last_keys, _prose_pending
+    global _last_texts, _last_keys, _prose_pending, _boundaries
     from vigil import attach
+    _boundaries += 1
     fam = families.eligible(attach.S["interactions"])
     if fam is None:
         _enter(None, None, None)
@@ -173,6 +165,10 @@ def boundary(announce_pass=False):
         if entered and _declared is not None and _declared.entry:
             _speak_entry(list(_declared.entry), interrupt=not hold)
         _clock_check()
+        # The appeared-text diff starts afresh here too, so the next pass
+        # with controls does not compare against a stale set.
+        _last_texts = list(_declared.texts) if _declared is not None else []
+        _last_keys = frozenset()
         return
 
     editing = bool(tune.yield_to_input and keys.input_active())
@@ -205,9 +201,11 @@ def boundary(announce_pass=False):
             # The passage node is never an automatic landing: its text was
             # spoken at its join, and a pause or a re-show that leaves it as
             # the only node must not read it again. It speaks when the
-            # player moves to it (Up from the first row) or hovers it. A
-            # story screen with no rows yet (the opening pause) lands
-            # nowhere aloud either.
+            # player moves to it (Up from the first row, Home, Ctrl+Up) or
+            # asks (Ctrl+Space); a pointer over it moves the cursor there
+            # silently. A story screen with no rows yet (the opening pause)
+            # lands on the passage silently the same way (ruled 2026-09-06);
+            # Enter and Space then reach the engine's own dismiss binding.
             _mark_spoken(node)
         else:
             _announce(node, interrupt=not has_entry and not hold)
@@ -226,12 +224,21 @@ def boundary(announce_pass=False):
     keyset = frozenset(n.id.key for n in _declared.nodes) if _declared is not None else frozenset()
     if _last_texts is not None and not entered and keyset == _last_keys:
         seen = set(_last_texts)
-        own = getattr(node, "tooltip_text", None) if node is not None else None
-        new = [t for t in texts if t not in seen and t != own]
+        own = _same_words(getattr(node, "tooltip_text", None)) if node is not None else None
+        new = [t for t in texts if t not in seen and _same_words(t) != own]
         if new:
             _speak_appeared(new)
     _last_texts = texts
     _last_keys = keyset
+
+
+def _same_words(text):
+    """A frame's text against the node's own tooltip: the same words with
+    the end punctuation, case, and spacing dropped (the clock frame's last
+    line has no final period where the composed label does; launch 28)."""
+    if not text:
+        return None
+    return u" ".join(text.split()).rstrip(u".!?\u2026 ").lower() or None
 
 
 def _speak_appeared(new):
@@ -293,6 +300,7 @@ def on_engine_focus(widget):
         return
     if _graph.focus(node.id):
         _moved()
+        service.player_acted()
         if getattr(node, "passage", False):
             # A pointer over the prose moves the cursor there silently; the
             # passage is read again only when the player asks (Up, Ctrl+Space).
@@ -321,7 +329,7 @@ def _storm_check():
             _storm["tripped"] = attach.S["interactions"]
             if not _storm["logged"]:
                 _storm["logged"] = True
-            log.note(u"host: restart storm (40 boundaries in %.2fs); seating suspended for this interaction" % (now - t[0]))
+                log.note(u"host: restart storm (40 boundaries in %.2fs); seating suspended for this interaction (logged once per launch)" % (now - t[0]))
         return True
     return _storm["tripped"] == attach.S["interactions"]
 
@@ -456,7 +464,15 @@ def on_history(h):
     """Every archive entry (character.py 1377 to 1380): the stat, quest,
     journal, quarrel, ration, and season lines the game writes only to the
     archive speak as status; the passage's own entry and the echo of the row
-    just activated do not (ruled 2026-09-05)."""
+    just chosen do not (ruled 2026-09-05). The echo is known by the game's
+    own marker, not by its text (ruled 2026-09-06, route B): the scripts
+    write every echo as "- <sentence>" or "(attitude) - <sentence>"
+    (13,332 lines, every one inside a menu branch), and the echo is often a
+    paraphrase ("I leave the pier." echoes as "- I pack my things.",
+    beach.rpy 123 to 124) or carries a substituted name (prologue.rpy 753),
+    so no comparison with the row's label can catch it; the stat and quest
+    lines are italic with a real sign against a digit, never dash-space
+    (sleeping.rpy 99, 170)."""
     raw = getattr(h, "what", None)
     if not raw:
         return
@@ -469,33 +485,20 @@ def on_history(h):
         return
     if text == _last_passage_text:
         return
-    cur_label = None
-    try:
-        if _graph is not None and _graph.current_node is not None:
-            cur_label = announcer.first_part_text(_graph.current_node)
-    except Exception:
-        cur_label = None
-    # The game writes the echo as "- <the row's sentence>" (launch 16).
-    if _echo_key(text) in (_echo_key(_prev_row_label), _echo_key(cur_label)):
+    if _ECHO_MARKER.match(text):
         journal.add("archive", text, skipped=u"echo of the chosen row")
         return
     journal.add("archive", text)
     service.say(text, False, u"archive", service.STATUS)
 
 
-def _echo_key(text):
-    """A row's sentence and its archive echo compared alike: leading dashes,
-    bullets, and spaces dropped, trailing punctuation dropped."""
-    if not text:
-        return None
-    t = text.strip()
-    while t and t[0] in u"-–—*• ":
-        t = t[1:]
-    return t.strip().rstrip(u".!?… ").lower() or None
+# The game's echo marker: a leading "- " or "(attitude) - " (route B).
+import re as _re
+_ECHO_MARKER = _re.compile(u"^\\s*(\\(\\w+\\)\\s*)?[-\u2013\u2014]\\s")
 
 
 def on_notify(message):
-    """config.notify (exports.py 3318): the message, verbatim, as status."""
+    """config.notify (exports.py 3321): the message, verbatim, as status."""
     if message is None:
         return
     if isinstance(message, str):
@@ -519,16 +522,22 @@ def on_input_edit(old, new):
         n = min(len(old), len(new))
         while i < n and old[i] == new[i]:
             i += 1
+        deleted = False
         if len(new) > len(old):
             what = new[i:i + (len(new) - len(old))]
         elif len(old) > len(new):
             what = old[i:i + (len(old) - len(new))]
+            deleted = True
         else:
             what = new[i:i + 1]
         if what == u" ":
             what = lexicon.get(u"key.space")
         if not what:
             return
+        if deleted:
+            # "deleted b": Backspace is told from a keystroke (ruled
+            # 2026-09-05; the slice 2 board found the form unused).
+            what = lexicon.get(u"key.deleted", what=what)
         journal.add("typing", what)
         ok = speech.speak(what, True)
         log.note(u"say %r interrupt=True accepted=%r (typing)" % (what, ok))
@@ -539,7 +548,11 @@ def on_input_edit(old, new):
 def _clock_check():
     """The clock: every change of the drawn face speaks (ruled 2026-09-05),
     as the elapsed time then the current time; the day lines only on a day
-    rollover. First sight of the clock in a launch or after a load is silent."""
+    rollover. The first sight of the clock speaks its full frame text once
+    (ruled 2026-09-06): after a load, the time alone; on the new game's
+    reveal, "Clock appears." then the time. The two are told apart by
+    whether the clock is already up at the first boundary after the reset
+    (a load) or appears after boundaries that had none (a reveal)."""
     global _clock_last, _day_last
     if _declared is None:
         return
@@ -555,6 +568,12 @@ def _clock_check():
     if _clock_last is None:
         _clock_last = (dl, q)
         _day_last = day
+        text = play.clock_label(dl, q)
+        if _boundaries > 1:
+            text = (lexicon.get(u"clock.reveal") + u" " + text).strip()
+        if text:
+            journal.add("clock", text)
+            service.say(text, False, u"clock", service.STATUS)
         return
     if (dl, q) == _clock_last and day == _day_last:
         return
@@ -575,7 +594,9 @@ def _clock_check():
 def _summary():
     """Ctrl+S: every HUD value in HUD order (the clock node carries the clock
     text), the table's status.summary; nothing when no HUD is up."""
-    if _declared is None:
+    if _graph is None or not _graph.rerender() or _declared is None:
+        # Re-declared first, as the repeat is: the clock label is built at
+        # walk time and would otherwise report the previous quarter.
         return
     lines = []
     for n in _declared.nodes:
@@ -623,6 +644,7 @@ def op(name):
     """Handle one logical key. True = consumed; False = fall through."""
     if _graph is None:
         return False
+    service.player_acted()
     try:
         editing = bool(_tune is not None and _tune.yield_to_input and keys.input_active())
         if name == "summary":
@@ -635,6 +657,10 @@ def op(name):
             else:
                 _repeat()
             service.flush()
+            return True
+        if name == "tooltip":
+            # Also while editing (ruled 2026-09-06): the prompt beside the field.
+            service.say_now(_last_tooltip or lexicon.get(u"nav.no_tooltip"), True, u"tooltip")
             return True
         if editing:
             return False
@@ -684,9 +710,6 @@ def op(name):
             else:
                 _edge(UP if name == "first" else DOWN)
             service.flush()
-            return True
-        if name == "tooltip":
-            service.say_now(_last_tooltip or lexicon.get(u"nav.no_tooltip"), True, u"tooltip")
             return True
     except Exception:
         log.exc(u"host.op %s" % name)

@@ -26,23 +26,6 @@ def focused():
         return None
 
 
-def last_event_is_mouse():
-    """Whether the engine's last input event was a mouse event. After the
-    first draw of every interaction pass the engine re-places focus under the
-    resting pointer when that is so (core.py 3933 to 3946, mouse_handler with
-    default False, which runs the hovered actions), so a seat made at such a
-    boundary is undone at once; and a hovered SetVariable restarts the
-    interaction, which made Vigil's seat and the engine's mouse focus alternate
-    every five milliseconds on launch 18 (2026-09-05). The mouse wins."""
-    try:
-        import renpy
-        import pygame_sdl2 as pygame
-        ev = renpy.display.interface.last_event
-        return ev is not None and ev.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP)
-    except Exception:
-        return False
-
-
 def seat(widget, screen):
     """Seat the engine's focus on widget (which lives in screen). True if the
     engine's focus is on the widget afterwards."""

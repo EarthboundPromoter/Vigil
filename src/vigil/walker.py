@@ -316,8 +316,15 @@ class Walk(object):
         for the mirror, the enclosing viewport when there is one."""
         self.ordinal += 1
         sid = (self.name, self.ordinal)
-        node = self.b.add_item(ControlId.referenced(("prose", hash(text)), sid),
-                               Vtable([Part.static(text, KIND_LABEL)]))
+        # In a silent level of its own, as the passage is: no count on
+        # prose, anywhere (ruled 2026-09-06, fork F-D); the controls count
+        # among themselves, so a popup with one button reads "1 of 1".
+        self.b.push_context(u"", positions=False, key=("prose", self.name, self.ordinal))
+        try:
+            node = self.b.add_item(ControlId.referenced(("prose", hash(text)), sid),
+                                   Vtable([Part.static(text, KIND_LABEL)]))
+        finally:
+            self.b.pop_context()
         if node is not None:
             node.prose = True
             node.tooltip_text = None
@@ -510,7 +517,7 @@ class Walk(object):
             return None
         parts.append(Part(enabled, False, KIND_ENABLED))
 
-        if hint_style(d):
+        if self.name == "quick_menu" and hint_style(d):
             parts.append(Part.static(lexicon.get(u"qual.hint"), "hint"))
         if detail:
             parts.append(Part.static(detail, "detail"))
@@ -645,15 +652,27 @@ def grey_style(button):
 
 
 def hint_style(button):
-    """A quick-menu button in the tutorial style while a hint is pending
-    (screens.rpy 187 to 216; styles quicktutorial and quick2 at 604 to 612)."""
+    """A quick-menu button drawn in the tutorial style while a hint is pending
+    (screens.rpy 187 to 216, style_prefix "quicktutorial"): read from the
+    drawn colour, as grey_style reads grey, because the styles carry no name
+    at runtime (launch 20; the slice 2 board found the name test dead). The
+    tutorial text's idle colour is '#f6d6bd' (quicktutorial_button_text,
+    608 to 611) where the plain quick button's is '#997577' (gui.rpy 507);
+    the quick2 style shares the colour and is never used (603 to 606).
+    The caller restricts the test to the quick_menu screen."""
     try:
-        name = getattr(button.style, "name", None)
-        if name and (name[0].startswith("quicktutorial") or name[0].startswith("quick2")):
-            return True
+        t = _first_text_widget(button)
+        if t is None:
+            return False
+        st = t.style.copy()
+        st.set_prefix("idle_")
+        c = st.color
+        if c is None:
+            return False
+        hexcol = u"#%02x%02x%02x" % (int(c[0]), int(c[1]), int(c[2]))
+        return hexcol in transcode.HINT_COLOURS
     except Exception:
-        pass
-    return False
+        return False
 
 
 def _attach_detail(node, text):

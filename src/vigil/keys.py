@@ -56,9 +56,13 @@ def input_active():
         # A story prompt's field (renpy.input, exports.py 852 to 856) carries
         # no InputValue and is not in that list: it is the `input` screen's
         # widget, editable from its construction (launch 22, 2026-09-05).
-        import renpy.display.screen as SC
-        sd = SC.get_screen("input")
-        if sd is not None:
+        # Through the family listing, which skips a screen in its hide phase:
+        # the engine's get_screen does not, and the input screen's old copy
+        # through its dissolve still says editable (the slice 2 board).
+        from vigil import families
+        for name, sd, _z in families.shown_screens():
+            if name != "input":
+                continue
             for wmap in (getattr(sd, "widgets", None), getattr(sd, "base_widgets", None)):
                 w = (wmap or {}).get("input")
                 if w is not None and getattr(w, "editable", False):
@@ -70,7 +74,7 @@ def input_active():
 
 # Keys that still work while a field is editable; every other Vigil key falls
 # through to the field (the yield, R9).
-_WHILE_EDITING = ("repeat", "summary")
+_WHILE_EDITING = ("repeat", "summary", "tooltip")
 
 
 def _dispatch(name):

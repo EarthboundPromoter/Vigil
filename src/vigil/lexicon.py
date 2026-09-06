@@ -34,6 +34,8 @@ _TABLE = {
     u"clock.night": u"Nighttime",
     u"clock.lastday": u"The last day of your journey.",
     u"clock.day": u"Day {day}. {n} {days} before autumn.",
+    u"clock.day.story": u"Day {day}.",
+    u"clock.reveal": u"Clock appears.",
     u"clock.day.one": u"day",
     u"clock.day.many": u"days",
     u"elapsed.minutes": u"{n} minutes",

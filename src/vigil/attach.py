@@ -127,9 +127,9 @@ def install(menu_slot, reload=False):
 def _install_play_joins(renpy, host):
     """Slice 2: the note-only joins of the story loop, each guarded (R2d).
     The passage at the character callback's show_done, where the text widget
-    exists (character.py 655 to 660; the bridge's proven read); every archive
+    exists (character.py 660; the bridge's proven read); every archive
     entry at the history callback (1377 to 1380); notifications through the
-    replaceable config.notify (exports.py 3318); text edits through
+    replaceable config.notify (exports.py 3321); text edits through
     Input.update_text (behavior.py 1377). The callback lists and config.notify
     are restored by the engine's reload and re-registered here; the Input
     class survives it, so its wrap carries a marker and is applied once."""

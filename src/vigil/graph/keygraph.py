@@ -88,11 +88,19 @@ class KeyGraph(object):
 
         if old is not None:
             # Tier 1: the same backing key, even if the structural key changed.
+            # ADAPTATION (Vigil, 2026-09-06): among several controls sharing
+            # the backing key (two rows with the same action; the eighteen-row
+            # dev list of launch 24 was nine questions twice), the one with
+            # the old structural key wins, so Up from the seventeenth row
+            # does not resolve to its twin, the eighth.
             if old.reference is not None:
-                for node in render.order:
-                    if node.id.reference_matches(old.reference):
-                        resolved = node.id
-                        break
+                matches = [node for node in render.order if node.id.reference_matches(old.reference)]
+                if matches:
+                    resolved = matches[0].id
+                    for node in matches:
+                        if node.id == old:
+                            resolved = node.id
+                            break
             # Tier 2: the same structural key, even if the backing was rebuilt.
             if resolved is None:
                 structural = render.nodes.get(old)

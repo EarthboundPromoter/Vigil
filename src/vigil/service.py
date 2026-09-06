@@ -9,8 +9,8 @@
 # a class, arrival order. So an archive line that arrived before its passage
 # (story code writes the stat, then says the caption) is released after it,
 # and never dropped. One exception, ruled 2026-09-05: an exact duplicate of a
-# text already released in the same flush is dropped (a notification and its
-# archive twin with the identical sentence).
+# text already released in the same flush from a different source is dropped
+# (a notification and its archive twin with the identical sentence).
 #
 # Classes, highest first: PROSE (a passage, a popup's entry prose), STATUS (an
 # archive line, a notification, the clock), NAV (a landing, an edge word, a
@@ -24,6 +24,17 @@ PROSE, STATUS, NAV, FOLLOW = 3, 2, 1, 0
 
 _queue = []
 _n = [0]
+# A status line released since the player's last operation: a passage that
+# follows queues behind it instead of interrupting (found on launch 27: the
+# clock's first-sight line was released one flush before the opening passage,
+# which cut it off). The passage interrupts what the player was hearing
+# before the game moved on, never Vigil's own line of a moment ago.
+_status_since_op = [False]
+
+
+def player_acted():
+    """The host's operations and the pointer's focus moves call this."""
+    _status_since_op[0] = False
 
 
 def say(text, interrupt=False, why=u"", cls=NAV):
@@ -39,13 +50,22 @@ def flush():
     global _queue
     q, _queue = _queue, []
     q.sort()
-    seen = set()
+    # The duplicate drop is for a twin from a different join (a notification
+    # and its archive line); two lines from the same join with the same
+    # words are two lines the archive shows (the slice 2 board).
+    seen = {}
     for _neg, _n_, text, interrupt, why in q:
-        if text in seen:
+        if text in seen and seen[text] != why:
             log.note(u"say (dropped, duplicate in one flush) %r (%s)" % (text, why))
             journal.add("say", text, interrupt=interrupt, accepted=False, why=why + u"/duplicate")
             continue
-        seen.add(text)
+        seen.setdefault(text, why)
+        cls = -_neg
+        if cls == PROSE and interrupt and _status_since_op[0]:
+            interrupt = False
+            log.note(u"say: passage queued behind a status line released since the last operation")
+        if cls == STATUS:
+            _status_since_op[0] = True
         ok = speech.speak(text, interrupt)
         journal.add("say", text, interrupt=interrupt, accepted=ok, why=why)
         log.note(u"say %r interrupt=%r accepted=%r (%s)" % (text, interrupt, ok, why))

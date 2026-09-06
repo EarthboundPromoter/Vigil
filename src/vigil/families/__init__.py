@@ -41,7 +41,9 @@ class Tune(object):
         self.carry_stops = tuple(carry_stops)      # stop keys whose Tab memory survives a fresh state
 
 
-GENERIC = Tune(prose_as_items=True)
+# hud=True so a generic screen with the HUD up (map_display, doubleimage)
+# still speaks the clock's time and answers Ctrl+S (the slice 2 board).
+GENERIC = Tune(prose_as_items=True, hud=True)
 
 
 class Declared(object):
@@ -134,11 +136,16 @@ def eligible(interaction):
     # screen first, with the HUD screens as extra stops when they are up.
     rest = [(z, i, n) for i, (n, d, z) in enumerate(entries)
             if n not in SKIP and n not in play.HUD_SCREENS]
+    hud = [s for s in play.HUD_SCREENS if s in shown]
     if not rest:
-        return None
+        if not hud:
+            return None
+        # Only HUD screens are up (the prologue before its first story
+        # screen): they are the stops, so the HUD is never unreachable.
+        return ("generic:hud", hud, GENERIC)
     rest.sort()
     name = rest[-1][2]
-    names = [name] + [s for s in play.HUD_SCREENS if s in shown]
+    names = [name] + hud
     return ("generic:" + name, names, GENERIC)
 
 
@@ -173,6 +180,16 @@ def declare(names, tune):
     except Exception:
         log.exc(u"families.declare build")
         out.render = None
+    # Widget to node, for the mirror's lookups (the engine's focus moved:
+    # which of Vigil's items is that?). Only a widget that backs exactly one
+    # node is listed: every prose item of a viewport, and the passage, stamp
+    # the viewport itself as their widget, and a map keyed by widget kept
+    # the last of them, so the entry landing on the Archive tab was moved
+    # to the last entry one boundary later (the slice 2 board, blocker 1).
+    counts = {}
     for node in out.nodes:
-        out.by_widget[id(node.widget)] = node
+        counts[id(node.widget)] = counts.get(id(node.widget), 0) + 1
+    for node in out.nodes:
+        if counts.get(id(node.widget), 0) == 1:
+            out.by_widget[id(node.widget)] = node
     return out
