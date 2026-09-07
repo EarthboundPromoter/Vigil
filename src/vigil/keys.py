@@ -127,6 +127,7 @@ def bindings():
         "K_RIGHT": _dispatch("right"), "repeat_K_RIGHT": _dispatch("right"),
         "noshift_K_TAB": _dispatch("next_stop"),
         "shift_K_TAB": _dispatch("prev_stop"),
+        "K_RETURN": _dispatch("activate"), "K_KP_ENTER": _dispatch("activate"),
         "ctrl_K_UP": _dispatch("first"), "K_HOME": _dispatch("first"),
         "ctrl_K_DOWN": _dispatch("last"), "K_END": _dispatch("last"),
         "ctrl_K_SPACE": _dispatch("repeat"),

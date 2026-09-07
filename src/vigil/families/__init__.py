@@ -25,8 +25,37 @@ class Tune(object):
     """How one family shapes the generic declaration."""
 
     def __init__(self, prefer_selected=True, exclude_ids=(), passage_id=None, start_pred=None,
-                 hud=False, clock=None, yield_to_input=False, carry_stops=(), prose_as_items=False):
+                 hud=False, clock=None, yield_to_input=False, carry_stops=(), prose_as_items=False,
+                 title_level=False, stop_box=None, cell_rows=False, relabel=None,
+                 counts=True, locked_art=False, cell_values=False,
+                 walker=None, on_side=None, on_sort=None, page_level=False, tooltip_kind=None):
         self.prefer_selected = prefer_selected
+        # The kind of control this family's tooltips belong to, for the
+        # player's tooltips setting (config.tooltips: appended or invoked;
+        # ruled 2026-09-06). None means the general text-button kind.
+        self.tooltip_kind = tooltip_kind
+        # The save and load tabs (ruled 2026-09-06, chunk A, amended): the
+        # page is a level over the slot grid ("Page 1", or the automatic and
+        # quick pages' own words, from the page row's selected button) and
+        # the landing is the first slot, so entry composes "Save, Page 1,
+        # empty slot, 1 of 6"; the page-name line stays a control above the
+        # grid with its own text.
+        self.page_level = page_level
+        # Slice 3, the map (F3-2 to F3-4): a family's own walk class in place
+        # of the generic one; Left and Right on a node with no row neighbour
+        # (the road view's re-root); Ctrl+Left and Ctrl+Right (the table's
+        # sort).
+        self.walker = walker                       # Walk subclass, or None for walker.Walk
+        self.on_side = on_side                     # callable(node, direction) -> True when handled (rerender follows)
+        self.on_sort = on_sort                     # callable(delta) -> the spoken sort line, or None
+        self.cell_values = cell_values             # a fixed box of one button and texts: the texts are its value (the inventory)
+        self.counts = counts                       # False: no "n of m" anywhere on the screen (the character sheet)
+        self.locked_art = locked_art               # an image button drawing a "locked" file is not owned (the inventory)
+        # Slice 3, the game-menu tabs (ledger entries 1, 4, 5, 6):
+        self.title_level = title_level             # the screen's rendered title label is the level, not an item
+        self.stop_box = stop_box                   # callable(buttons) -> stop key for a box that is its own Tab stop
+        self.cell_rows = cell_rows                 # a grid cell's controls are one row; the first counts among cells
+        self.relabel = relabel or {}               # rendered label -> spoken word, or callable(sd) -> that dict (the page row's symbols)
         # A screen no family tunes: every rendered text is a read-only item
         # in walk order rather than entry prose, so a tab that lists forty
         # archive entries is walked one by one instead of dumped (the no
@@ -54,12 +83,26 @@ class Declared(object):
         self.nodes = []
         self.texts = []
         self.entry = []          # prose before the first control, spoken once on entry
+        self.frames = []         # the tooltip frames' rendered texts (F3-2)
         self.by_widget = {}
         self.tune = GENERIC
         # True when the family names a landing predicate and no control met
         # it (a story screen with no rows yet): the cursor is placed silently
         # and nothing is announced until the player moves (launch 17).
         self.no_landing = False
+
+    def node_for(self, widget):
+        """The node backed by exactly this widget object, or None. The map is
+        keyed by id(), and CPython recycles the id of a freed widget, so a
+        stale focus after a rebuild could hash onto a live node and reopen
+        the seat-versus-restart alternation (the slice 3 storm reading,
+        2026-09-06); the identity test closes that."""
+        if widget is None:
+            return None
+        node = self.by_widget.get(id(widget))
+        if node is None or node.widget is not widget:
+            return None
+        return node
 
 
 def shown_screens():
@@ -93,8 +136,8 @@ _families = None
 def _registry():
     global _families
     if _families is None:
-        from vigil.families import title, play
-        _families = (title, play)
+        from vigil.families import title, play, menu, map as mapfam, popups
+        _families = (title, play, menu, mapfam, popups)
     return _families
 
 
@@ -104,7 +147,7 @@ def eligible(interaction):
     if not entries:
         return None
     shown = shown_map(entries)
-    title, play = _registry()
+    title, play, menu, mapfam, popups = _registry()
 
     # 1. The newest modal screen alone (highest zorder, latest shown).
     modals = [(z, i, n) for i, (n, d, z) in enumerate(entries)
@@ -115,10 +158,25 @@ def eligible(interaction):
         fam = title.tune_for(name, shown)
         if fam is not None:
             return fam
+        # The map (slice 3): the two map screens, modal, in play.
+        fam = mapfam.tune_for(name, shown)
+        if fam is not None:
+            return fam
+        # The popups (slice 3): wait, rest, shop, job, narration.
+        fam = popups.tune_for(name, shown)
+        if fam is not None:
+            return fam
         return ("modal:" + name, [name], GENERIC)
 
     # 2. Text entry.
     fam = play.input_family(shown, interaction)
+    if fam is not None:
+        return fam
+
+    # 2b. A game-menu tab in play (slice 3): its own context, no story
+    # screen beside it; before the title flow, which would otherwise take
+    # the preferences screen.
+    fam = menu.eligible(shown)
     if fam is not None:
         return fam
 
@@ -156,6 +214,7 @@ def declare(names, tune):
     b = Builder()
     out = Declared()
     out.tune = tune
+    walks = []
     for n in names:
         sd = shown.get(n)
         if sd is None:
@@ -166,17 +225,27 @@ def declare(names, tune):
             except Exception:
                 log.exc(u"families.declare update %s" % n)
         b.begin_stop(n)
-        w = walker.Walk(b, n, sd, tune)
+        W = tune.walker or walker.Walk
+        w = W(b, n, sd, tune)
+        # Only the first screen's walk may place the landing: a further stop
+        # whose buttons also meet the landing predicate (the selling
+        # overlay's Jump buttons beside a story menu, launch 45) must not
+        # move it off the story's first row.
+        w.primary = (n == names[0])
         w.run()
         out.nodes.extend(w.nodes)
         out.texts.extend(w.texts)
         out.entry.extend(w.entry)
+        out.frames.extend(getattr(w, "frames", []))
+        walks.append(w)
         if n == names[0] and tune.start_pred is not None and not w.started:
             out.no_landing = True
     try:
         out.render = b.build()
         if out.render is not None:
             out.render.prefer_selected = tune.prefer_selected
+            for w in walks:
+                w.restamp_cells()
     except Exception:
         log.exc(u"families.declare build")
         out.render = None

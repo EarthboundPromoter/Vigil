@@ -25,6 +25,12 @@ from vigil import log
 from vigil.families import Tune
 
 HUD_SCREENS = ("characterstatus", "quick_menu", "tutorialtooltips")
+# The selling overlay (shop.rpy 2413): a non-modal grid of the items a
+# trader will take, shown beside a story menu (peltnorth1iason.rpy 996);
+# its items are labelled from their tooltips and Enter is the game's Jump
+# to the selling dialogue. A stop of the story family while shown (slice 3,
+# the popups); never declared alone.
+EXTRA_STOPS = ("selling",)
 
 # The dialogue texts (nvl_dialogue's ids, 00nvl_mode.rpy 133 to 145): the
 # current entry's texts are "what" and "who"; older entries carry an index.
@@ -59,7 +65,8 @@ def _has_row_key(key):
 
 _STORY = Tune(prefer_selected=False, exclude_ids=_DIALOGUE_IDS, passage_id="what",
               start_pred=_is_story_row, hud=True, clock=None,
-              carry_stops=("characterstatus", "quick_menu", "tutorialtooltips"))
+              carry_stops=("characterstatus", "quick_menu", "tutorialtooltips", "selling"),
+              tooltip_kind=u"hud")
 _INPUT = Tune(prefer_selected=False, exclude_ids=("input",), yield_to_input=True,
               carry_stops=("characterstatus", "quick_menu"))
 
@@ -67,7 +74,7 @@ _INPUT = Tune(prefer_selected=False, exclude_ids=("input",), yield_to_input=True
 def story_family(shown, interaction):
     if "nvl" not in shown:
         return None
-    names = ["nvl"] + [s for s in HUD_SCREENS if s in shown]
+    names = ["nvl"] + [s for s in HUD_SCREENS + EXTRA_STOPS if s in shown]
     return (("story", interaction), names, _STORY)
 
 

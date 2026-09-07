@@ -57,6 +57,16 @@ _prose_pending = False      # a passage was queued since the last boundary: the 
 _clock_last = None          # (daylength, quarters) of the drawn clock face at the previous boundary
 _day_last = None
 _boundaries = 0             # boundaries since the last reset (tells a load from a reveal, the clock)
+# Slice 3, the map (F3-2): an announcement held until the game draws the
+# node's tooltip frame, or two boundaries have passed; and the column cursor
+# for a row whose cells are read one at a time (ledger 28).
+_pending = None             # {"key": node id, "left": boundaries to wait}
+_col = 0
+_last_notify_image = None   # the image notification's text last spoken (screens.rpy 2477)
+_frame_done = None          # the node key whose frame words have been spoken (a late frame speaks once)
+_hints_seen = set()         # tutorial hints already announced (their text)
+_hint_return = None         # the cursor's key before a jump onto a new hint (D6)
+_hint_key = None            # the hint node the cursor was put on
 
 
 def reset(*_args):
@@ -64,6 +74,14 @@ def reset(*_args):
     and called by attach on the engine's reload."""
     global _family, _names, _tune, _declared, _graph, _last_spoken, _last_node, _last_texts, _last_keys, _last_tooltip
     global _last_passage_raw, _last_passage_text, _prose_pending, _clock_last, _day_last, _boundaries
+    global _pending, _col, _last_notify_image, _frame_done, _hint_return, _hint_key
+    _pending = None
+    _col = 0
+    _last_notify_image = None
+    _frame_done = None
+    _hint_return = None
+    _hint_key = None
+    _hints_seen.clear()
     _states.clear()
     _family = None
     _names = []
@@ -108,6 +126,12 @@ def _enter(key, names, tune):
         if _family != "main_menu":
             _states.pop(_family, None)
     play_to_play = _is_play(_family) and _is_play(key)
+    global _pending, _col, _frame_done, _hint_return, _hint_key
+    _pending = None
+    _col = 0
+    _frame_done = None
+    _hint_return = None
+    _hint_key = None
     _family = key
     _names = list(names or [])
     _tune = tune
@@ -146,6 +170,7 @@ def boundary(announce_pass=False):
     global _last_texts, _last_keys, _prose_pending, _boundaries
     from vigil import attach
     _boundaries += 1
+    _notify_image_check()
     fam = families.eligible(attach.S["interactions"])
     if fam is None:
         _enter(None, None, None)
@@ -180,6 +205,7 @@ def boundary(announce_pass=False):
         # landed on the ninth row of a new list that way).
         _follow_engine()
 
+    _hint_restore()
     node = _graph.current_node
     if keys.DEV and entered and _declared is not None:
         try:
@@ -211,6 +237,7 @@ def boundary(announce_pass=False):
             _announce(node, interrupt=not has_entry and not hold)
 
     _clock_check()
+    _hint_arrive()
 
     # Rendered text that appeared since the last boundary of this family while
     # the set of controls stayed the same: the game answering a highlight (its
@@ -230,6 +257,86 @@ def boundary(announce_pass=False):
             _speak_appeared(new)
     _last_texts = texts
     _last_keys = keyset
+
+
+def _hint_restore():
+    """Before the boundary's own announcement: the hint the cursor sat on
+    has gone (dismissed), so the cursor goes back to where it was, silently
+    here; the boundary then speaks that node as its landing (D6). A hint
+    the player moved away from is left alone: the remembered return is
+    dropped as soon as the cursor is elsewhere while the hint still stands
+    (the rework board: the restore snapped a Tab away back)."""
+    global _hint_return, _hint_key
+    if _graph is None or _declared is None or _hint_return is None:
+        return
+    try:
+        cur = _graph.current_node
+        render = _declared.render
+        if cur is not None and cur.stop_key == "tutorialtooltips":
+            return                                  # still on the hint
+        hint_stands = render is not None and _hint_key is not None and render.node_at(_hint_key) is not None
+        back = _hint_return
+        _hint_return = None
+        _hint_key = None
+        if hint_stands:
+            return                                  # the player moved away; nothing to restore
+        if render is not None and render.node_at(back) is not None and _graph.focus(back):
+            _moved()
+    except Exception:
+        log.exc(u"host._hint_restore")
+
+
+def _hint_arrive():
+    """After the boundary's own announcement: a tutorial hint that has just
+    appeared (a node in the tutorialtooltips stop whose text has not been
+    announced) takes the cursor and speaks, queued, so Enter dismisses it;
+    the cursor's place is remembered for the return (ruled 2026-09-06, D6).
+    A hint the player moves away from stays in its stop until dismissed."""
+    global _hint_return, _hint_key
+    if _graph is None or _declared is None:
+        return
+    try:
+        hints = [n for n in _declared.nodes if n.stop_key == "tutorialtooltips"]
+        cur = _graph.current_node
+        for h in hints:
+            text = announcer.first_part_text(h) or u""
+            if not text or text in _hints_seen:
+                continue
+            if not _graph.focus(h.id):
+                continue                            # not seen until it can be taken
+            _hints_seen.add(text)
+            if cur is not None and cur.stop_key != "tutorialtooltips":
+                _hint_return = cur.id
+            _hint_key = h.id
+            _moved()
+            _seat(h)
+            _announce(h, False)
+            return
+    except Exception:
+        log.exc(u"host._hint_check")
+
+
+def _notify_image_check():
+    """The game's image notification (`notifyimage(msg, img)`, screens.rpy
+    2477; 309 sites, a message and a coin icon, shown for 4.5 seconds) is a
+    screen shown directly, not a renpy.notify, so the notify join never
+    sees it: its rendered text speaks once when it appears, queued behind
+    whatever is speaking (slice 3, the popups)."""
+    global _last_notify_image
+    try:
+        sd = families.shown_map(families.shown_screens()).get("notifyimage")
+        if sd is None:
+            _last_notify_image = None
+            return
+        if sd.child is None:
+            sd.update()
+        raw = walker._first_text(sd.child, 8)
+        text, _f = transcode.clean(raw) if raw else (u"", set())
+        if text and text != _last_notify_image:
+            _last_notify_image = text
+            service.say(text, False, u"notify", service.FOLLOW)
+    except Exception:
+        log.exc(u"host._notify_image_check")
 
 
 def _same_words(text):
@@ -279,7 +386,7 @@ def _follow_engine():
     w = mirror.focused()
     if w is None:
         return
-    node = _declared.by_widget.get(id(w))
+    node = _declared.node_for(w)
     if node is None:
         return
     if cur is None or cur.id != node.id:
@@ -292,11 +399,16 @@ def on_engine_focus(widget):
     outside Vigil's seating: the mouse (or the game) moved focus."""
     if _graph is None or _declared is None or widget is None:
         return
-    node = _declared.by_widget.get(id(widget))
+    node = _declared.node_for(widget)
     if node is None:
         return
     cur = _graph.current_node
     if cur is not None and cur.id == node.id:
+        return
+    if _hint_return is not None and cur is not None and cur.stop_key == "tutorialtooltips":
+        # The hint button left the tree and the engine's focus fell
+        # elsewhere: the boundary's restore places the cursor; the join
+        # says nothing (launch 48 heard a stray quick-menu button).
         return
     if _graph.focus(node.id):
         _moved()
@@ -336,13 +448,49 @@ def _storm_check():
 
 _seat_trace = [0]
 
+# The seat budget (2026-09-06, the slice 3 storm reading): a seat at a
+# boundary runs the widget's hovered actions, and on the inventory those
+# restart the interaction unconditionally (inv.rpy 775, a SetVariable); if
+# the engine then fails to keep its focus on the widget, the next boundary
+# seats again and the two alternate until the breaker trips (launch 36).
+# One legitimate re-seat is allowed per node per interaction (the engine
+# does drop focus once on a rebuild); the third seat of the same node in
+# the same interaction stands down instead, and the log says so once.
+_seat_budget = {"interaction": None, "counts": {}, "logged": False}
+SEATS_PER_INTERACTION = 2
+
+
+def _seat_allowed(node):
+    from vigil import attach
+    it = attach.S["interactions"]
+    if _seat_budget["interaction"] != it:
+        _seat_budget["interaction"] = it
+        _seat_budget["counts"] = {}
+    key = repr(node.id)
+    import time as _time
+    now = _time.time()
+    n, last = _seat_budget["counts"].get(key, (0, now))
+    if now - last > 1.0:
+        # The window is a second with no seat attempted on this node (ruled
+        # 2026-09-06, F3-5): an interaction under the quick menu's repeating
+        # timers is unbounded, so a visit could otherwise spend the budget on
+        # two engine drops and go unseated for good. A storm has no gaps.
+        n = 0
+    if n >= SEATS_PER_INTERACTION:
+        if not _seat_budget["logged"]:
+            _seat_budget["logged"] = True
+            log.note(u"host: seat budget spent for %r in interaction %r; the engine's focus stands (logged once per launch)" % (node.id, it))
+        return False
+    _seat_budget["counts"][key] = (n + 1, now)
+    return True
+
 
 def _seat(node, at_boundary=False):
     if at_boundary:
         if _storm_check():
             return
         w = mirror.focused()
-        if w is not None and w is not node.widget and (_declared is None or id(w) not in _declared.by_widget):
+        if w is not None and w is not node.widget and (_declared is None or _declared.node_for(w) is None):
             # The engine holds focus on something that is not one of Vigil's
             # items: its placeless default (a say or pause behaviour, which
             # before_interact reasserts after every restart), or the widget
@@ -366,10 +514,21 @@ def _seat(node, at_boundary=False):
                         getattr(ev, "type", None), renpy.display.interface.start_interact))
             except Exception:
                 log.exc(u"host.seat-trace")
+        if w is not node.widget and not _seat_allowed(node):
+            return
+    if node.widget is None:
+        # A node Vigil owns (the map's header row, a road to no drawn
+        # place): the engine's focus is cleared, so Enter reaches nothing
+        # rather than the button the engine last held.
+        mirror.unseat()
+        return
     ok = mirror.seat(node.widget, getattr(node, "screen", None))
-    if not ok and not getattr(node, "prose", False) and not getattr(node, "passage", False):
-        # A prose item seats best-effort (the engine focuses no text).
-        log.note(u"host: seat failed for %r" % (node.id,))
+    if not ok:
+        if not getattr(node, "prose", False) and not getattr(node, "passage", False):
+            log.note(u"host: seat failed for %r" % (node.id,))
+        # A prose item seats best-effort (the engine focuses no text); the
+        # engine's focus is cleared for the same reason as above.
+        mirror.unseat()
     mirror.scroll_into_view(node.widget, getattr(node, "viewport", None))
 
 
@@ -387,7 +546,14 @@ def _signature(node):
     for p in node.vtable.parts:
         if p.kind in (KIND_SELECTED, KIND_ENABLED):
             quals.append(p.resolve() or u"")
-    return (node.id.key, node.id.reference, announcer.first_part_text(node), tuple(quals))
+    # A control with a backing reference is known by it and its position,
+    # not its structural ordinal: the ordinal shifts when a text above the
+    # control leaves the screen (the inventory's tutorial paragraph, cleared
+    # by the first hover, moved every item up one slot and re-announced it;
+    # the rework board). A control with no reference keeps the ordinal, as
+    # the quote frame's swap needs.
+    ident = node.id.reference if node.id.reference is not None else node.id.key
+    return (ident, node.position_index, announcer.first_part_text(node), tuple(quals))
 
 
 def _forget_spoken():
@@ -403,10 +569,82 @@ def _mark_spoken(node):
     _last_node = node
 
 
+_ICON_GAP = __import__("re").compile(r"\}\s*\{image=")
+_SPACE_COMMA = __import__("re").compile(r"\s+,")
+
+
+def _frame_for(node):
+    """The rendered tooltip frame that answers this node's hover, or None:
+    the frame whose first line is the node's awaited name (F3-2). Returns
+    (detail text, the frame for Ctrl+T): the detail is the frame without its
+    first line and without the travel-time line (a cell already); icon words
+    on one line are separated by the join separator ("shelter, water")."""
+    want = _same_words(getattr(node, "await_frame", None))
+    if not want or _declared is None:
+        return None
+    for _cleaned, raw in _declared.frames:
+        lines = [l for l in (raw or u"").split(u"\n")]
+        if not lines:
+            continue
+        first, _f = transcode.clean(lines[0])
+        if _same_words(first) != want:
+            continue
+        keep = lines if getattr(node, "frame_whole", False) else lines[1:]
+        rest = [_ICON_GAP.sub(u"}, {image=", l) for l in keep if l.strip()]
+        body = [l for l in rest if not l.strip().startswith(u"Travel time:")]
+        detail, _f = transcode.clean(u"\n".join(body)) if body else (u"", set())
+        full, _f = transcode.clean(u"\n".join(rest)) if rest else (u"", set())
+        detail = _SPACE_COMMA.sub(u",", detail)      # the transcoder pads an icon word
+        full = _SPACE_COMMA.sub(u",", full)
+        if getattr(node, "frame_whole", False):
+            tip = full or first          # the first line is part of the sentence
+        else:
+            tip = first + (lexicon.SEP + full if full else u"")
+        return detail or None, tip
+    return None
+
+
+def _apply_frame(node):
+    """Give the node its frame's words, if the frame is drawn. True if so."""
+    found = _frame_for(node)
+    if found is None:
+        return False
+    holder = getattr(node, "frame_holder", None)
+    if isinstance(holder, dict):
+        holder["text"] = found[0]
+    node.tooltip_text = found[1]
+    return True
+
+
 def _announce(node, interrupt):
-    global _last_spoken, _last_node
+    global _last_spoken, _last_node, _pending
     if node is None:
         return
+    global _frame_done
+    if getattr(node, "await_frame", None):
+        # A place on the map speaks once, when the game has drawn its frame
+        # (ruled 2026-09-06, F3-2): hold the announcement until the frame is
+        # there, or one boundary has passed without it (ledger 34).
+        if _apply_frame(node):
+            _pending = None
+            if _last_spoken is not None and _last_spoken == _signature(node) and _frame_done != node.id.key:
+                # The row spoke bare when its frame was late: its words now,
+                # once, queued (the slice 3 board).
+                _frame_done = node.id.key
+                holder = getattr(node, "frame_holder", None)
+                detail = holder.get("text") if isinstance(holder, dict) else None
+                if detail:
+                    service.say(detail, False, u"frame", service.FOLLOW)
+                return
+            _frame_done = node.id.key
+        else:
+            if _pending is None or _pending.get("key") != node.id:
+                _pending = {"key": node.id, "left": 1}
+                return
+            _pending["left"] -= 1
+            if _pending["left"] > 0:
+                return
+            _pending = None
     sig = _signature(node)
     if _last_spoken is not None and _last_spoken == sig:
         return
@@ -426,6 +664,13 @@ def _announce(node, interrupt):
         global _last_tooltip
         _last_tooltip = tip
     journal.add("focus", text, key=repr(node.id))
+    if keys.DEV:
+        try:
+            import traceback
+            frames = traceback.extract_stack(limit=4)[:-1]
+            log.note(u"dev: announce %r from %s" % (text[:40], u" < ".join(u"%s:%d" % (f[2], f[1]) for f in frames)))
+        except Exception:
+            pass
     service.say(text, interrupt, u"focus", service.NAV)
 
 
@@ -631,11 +876,23 @@ def _read_input():
             if w is not None:
                 content = getattr(w, "content", u"") or u""
                 break
+        if not content:
+            # A field with an InputValue (the save page's name, screens.rpy
+            # 1741 to 1749): the editable Input of this interaction
+            # (behavior.py 1232 to 1240; slice 3).
+            import renpy.display.behavior as B
+            for w in getattr(B, "inputs", None) or []:
+                if getattr(w, "editable", False):
+                    content = getattr(w, "content", u"") or u""
+                    break
     except Exception:
         log.exc(u"host._read_input")
     if not content:
         content = lexicon.get(u"input.empty")
-    service.say(lexicon.get(u"input.read", prompt=prompt, content=content), True, u"repeat", service.NAV)
+    text = lexicon.get(u"input.read", prompt=prompt, content=content)
+    if not prompt:
+        text = text.lstrip(u", ")
+    service.say(text, True, u"repeat", service.NAV)
 
 
 # ---- operations (from keys.py) ----
@@ -644,6 +901,13 @@ def op(name):
     """Handle one logical key. True = consumed; False = fall through."""
     if _graph is None:
         return False
+    if name == "activate":
+        # Enter is Vigil's only on a node with its own activation (the map's
+        # header row); otherwise it is the game's key and not an operation
+        # here, so the status guard is untouched (the rework board).
+        node = _graph.current_node
+        if node is None or node.vtable.on_activate is None:
+            return False
     service.player_acted()
     try:
         editing = bool(_tune is not None and _tune.yield_to_input and keys.input_active())
@@ -682,16 +946,38 @@ def op(name):
                 _seat(r.to_node)
                 _announce(r.to_node, True)
             elif d in (LEFT, RIGHT) and not _in_row(node):
-                # Sideways in a plain list: silent (ruled 2026-09-05; the row
-                # edge words speak only at a real row edge).
-                pass
+                if not _side(node, d):
+                    # Sideways in a plain list: silent (ruled 2026-09-05; the
+                    # row edge words speak only at a real row edge).
+                    pass
             else:
                 _edge(d)
             service.flush()
             return True
+        if name == "activate":
+            # Enter on a node Vigil owns (the map's header row): its own
+            # activation; every other Enter falls through to the game (D3).
+            node = _graph.current_node
+            if node is None or node.vtable.on_activate is None:
+                return False
+            try:
+                line = node.vtable.on_activate()
+            except Exception:
+                log.exc(u"host.activate")
+                line = None
+            if _graph.rerender():
+                cur = _graph.current_node
+                if cur is not None:
+                    _seat(cur)
+                    _mark_spoken(cur)       # the header's qualifier changed; no re-announcement
+            if line:
+                service.say_now(line, True, u"sort")
+            return True
         if name in ("next_stop", "prev_stop"):
             r = _graph.move_stop(1 if name == "next_stop" else -1, True)
             if r.moved:
+                global _col
+                _col = 0
                 _moved()
                 _seat(r.to_node)
                 _announce(r.to_node, True)
@@ -717,11 +1003,62 @@ def op(name):
     return False
 
 
+def _side(node, d):
+    """Left or Right on a node with no row neighbour: a table row reads one
+    cell at a time (the column cursor kept across rows; ledger 28), and the
+    road view follows or leaves an exit through the family (ledger 32).
+    True when handled."""
+    global _col
+    cells = getattr(node, "cells", None)
+    if cells:
+        n = len(cells)
+        col = _col + (1 if d == RIGHT else -1)
+        if col < 0 or col >= n:
+            _edge(d)
+            return True
+        _col = col
+        name, text = cells[col]
+        service.say_now(lexicon.get(u"map.cell", col=name, text=text or lexicon.get(u"map.cell.empty")), True, u"cell")
+        return True
+    if _tune is not None and _tune.on_side is not None:
+        try:
+            handled = _tune.on_side(node, d)
+        except Exception:
+            log.exc(u"host._side")
+            handled = None
+        if handled == "deadend":
+            service.say_now(lexicon.get(u"map.road.deadend"), True, u"edge")
+            return True
+        if handled:
+            _moved()
+            if handled is not True:
+                # The family names where to land (the new root's first exit);
+                # the reconcile takes it before any structural match.
+                _graph.state.next_suggested_move = handled
+            if _graph.rerender() and _declared is not None:
+                cur = _graph.current_node
+                if cur is not None:
+                    _forget_spoken()
+                    _seat(cur)
+                    _announce(cur, True)
+            return True
+    return False
+
+
 def _repeat():
     """The current item in full, interrupting (Ctrl+Space; Tab with nowhere to go)."""
+    global _pending, _frame_done
     if _graph.rerender() and _graph.current_node is not None:
-        text = composer.utterance(announcer.compose_full(_graph.current_node))
+        node = _graph.current_node
+        if getattr(node, "await_frame", None):
+            if _apply_frame(node):      # a fresh node per render: its frame again
+                _frame_done = node.id.key
+        text = composer.utterance(announcer.compose_full(node))
         service.say(text, True, u"repeat", service.NAV)
+        # A repeat during a held announcement is the announcement (the
+        # slice 3 board): the hold ends and the node counts as spoken.
+        _pending = None
+        _mark_spoken(node)
 
 
 def _in_row(node):
@@ -742,5 +1079,5 @@ def _edge(d):
 
 def install_keys():
     for name in ("up", "down", "left", "right", "next_stop", "prev_stop", "first", "last",
-                 "repeat", "tooltip", "summary"):
+                 "repeat", "tooltip", "summary", "activate"):
         keys.handlers[name] = (lambda n=name: op(n))

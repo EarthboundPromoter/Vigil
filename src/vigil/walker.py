@@ -20,6 +20,7 @@
 # for the mirror; those are never spoken.
 
 from vigil import backing
+from vigil import config
 from vigil import lexicon
 from vigil import log
 from vigil import transcode
@@ -103,7 +104,52 @@ class Walk(object):
         self.viewport = None
         self.nodes = []
         self.started = False
+        self.primary = True          # False for a further stop's walk: it never sets the landing (launch 45)
         self.box = None              # the innermost box being walked (id)
+        # Slice 3: the tab's title as the level; grid depth for cell rows;
+        # the cell rows declared, for the restamp after build.
+        self.level = None
+        self.grid = 0
+        self.cells = []
+        self.page_label = None       # the page-name line's text, a level over the grid (page_level)
+        # The game's tooltip idiom (`default tt = Tooltip("")`, hovered
+        # tt.Action): the frame that draws tt.value one interaction after a
+        # hover is the focused node's own tooltip, never an item (slice 3).
+        # Every Tooltip in the scope counts (the map declares five, tt to
+        # tt5, map.rpy 4185 onward; ledger 25), and the frames' rendered
+        # texts are kept aside for the host (F3-2: a place speaks once, at
+        # the boundary where its frame is drawn).
+        self.tt_values = set()
+        self.frames = []
+        try:
+            import renpy.store as store
+            Tooltip = getattr(store, "Tooltip", None)
+            for v in (getattr(screen_displayable, "scope", None) or {}).values():
+                try:
+                    if Tooltip is None or not isinstance(v, Tooltip):
+                        continue
+                    val = getattr(v, "value", None)
+                    if isinstance(val, str):
+                        val = val.decode("utf-8", "replace")
+                    if isinstance(val, unicode) and val.strip():
+                        self.tt_values.add(val.strip())
+                        # The frame's Text holds the substituted form (the map's
+                        # "[map_icon1]" placeholders resolved at render, Text
+                        # .set_text), so the resolved value is a match too
+                        # (launch 39: an unmatched frame walked as a prose item).
+                        self.tt_values.add(resolve(val, screen_displayable).strip())
+                except Exception:
+                    log.exc(u"walker.tooltip-values")      # one value lost, not the set
+        except Exception:
+            log.exc(u"walker.tooltip-scope")
+        # A family's relabel table may depend on the screen (the save and
+        # load tabs' page words, read from each tab's own page value; D4).
+        rel = getattr(tune, "relabel", None) if tune is not None else None
+        try:
+            self.relabel = rel(screen_displayable) if callable(rel) else (rel or {})
+        except Exception:
+            log.exc(u"walker.relabel")
+            self.relabel = {}
         # Widgets the family keeps out of the walk (the dialogue texts, the
         # input field) and the one it declares as the passage node, by their
         # screen ids (renpy.display.screen.ScreenDisplayable.widgets).
@@ -128,7 +174,102 @@ class Walk(object):
         root = self.sd.child
         if root is None:
             return
-        self._walk(root)
+        if self.tune is not None and self.tune.title_level:
+            self.level = self._find_title(root)
+        if self.tune is not None and self.tune.page_level:
+            self.page_label = self._selected_page(root)
+        if self.level:
+            self.b.push_context(self.level, positions=self._counts())
+            try:
+                self._walk(root)
+            finally:
+                self.b.pop_context()
+        else:
+            self._walk(root)
+
+    def _selected_page(self, d, depth=0):
+        """The level over the slot grid (ruled 2026-09-06, "Just Save, Page
+        1"): the page row's selected button, "Page 1" for a number, the
+        page's own word for the automatic and quick pages. Read from the
+        drawn row (FilePage actions, screens.rpy 1779 to 1787), not the
+        persistent page setting."""
+        B, L, V, T = _types()
+        if d is None or depth > 24:
+            return None
+        if isinstance(d, B.Button):
+            action = getattr(d, "action", None)
+            if action is not None and action.__class__.__name__ == "FilePage":
+                try:
+                    if not d.is_selected():
+                        return None
+                except Exception:
+                    return None
+                raw = _first_text(d)
+                text, _f = transcode.clean(raw) if raw else (u"", set())
+                if text in self.relabel:
+                    return self.relabel[text] or None
+                if text.isdigit():
+                    return lexicon.get(u"save.page.level", n=text)
+                return text or None
+            return None
+        for k in _children(d):
+            found = self._selected_page(k, depth + 1)
+            if found is not None:
+                return found
+        return None
+
+    def _tooltips_append(self):
+        kind = getattr(self.tune, "tooltip_kind", None) if self.tune is not None else None
+        try:
+            return config.tooltips(kind or u"text") == u"append"
+        except Exception:
+            log.exc(u"walker.tooltips-setting")
+            return True
+
+    def _counts(self):
+        return not (self.tune is not None and not self.tune.counts)
+
+    def _is_tooltip_frame(self, raw):
+        return bool(self.tt_values) and raw is not None and raw.strip() in self.tt_values
+
+    def _find_title(self, root, depth=2):
+        """The screen's title: the last heading-shaped text directly under
+        the root (the `label title` the game_menu screen draws after its
+        content and the navigation column, screens.rpy 1411), or None."""
+        B, L, V, T = _types()
+        found = None
+        for k in _children(root):
+            t = self._label_text(k)
+            if t is not None and self._heading_shaped(t):
+                # A window holding one long text (the character sheet's hover
+                # frame, charactersheet.rpy) is not a title (launch 34).
+                found = t
+            elif t is None and depth > 0 and not isinstance(k, (B.Button, L.MultiBox, V.Viewport, T.Text)):
+                # A plain wrapper (the screen's fixed root): look one level in.
+                inner = self._find_title(k, depth - 1)
+                if inner is not None:
+                    found = inner
+        return found
+
+    @staticmethod
+    def _heading_shaped(text):
+        # One line, a few words, no closing punctuation (the test _label_text
+        # applies to a bare text); the closers are escapes, never literals.
+        closers = u".!?" + u"\u2026" + u"\"" + u"\u201d\u2019\u00bb"
+        return bool(text) and u"\n" not in text and len(text.split()) <= 6 and text[-1] not in closers
+
+    def restamp_cells(self):
+        """After build: the first control of each grid cell counts among the
+        cells ("empty slot, 1 of 6"); the others carry no count (ledger 4)."""
+        n = len(self.cells)
+        for i, nodes in enumerate(self.cells):
+            for j, node in enumerate(nodes):
+                if j == 0 and n > 1:
+                    node.position_index = i + 1
+                    node.position_count = n
+                else:
+                    node.position_index = 0
+                    node.position_count = 0
 
     # ---- the walk ----
 
@@ -160,6 +301,24 @@ class Walk(object):
         if isinstance(d, L.MultiBox):
             self._box(d)
             return
+        if isinstance(d, L.Grid):
+            self.grid += 1
+            page = self.page_label if (self.tune is not None and self.tune.page_level) else None
+            if page:
+                self.b.push_context(page, positions=self._counts())
+            before = len(self.nodes)
+            try:
+                for k in _children(d):
+                    self._walk(k)
+            finally:
+                self.grid -= 1
+                if page:
+                    self.b.pop_context()
+            if page and len(self.nodes) > before and not self.started and self.primary:
+                # The landing is the first slot (ruled 2026-09-06).
+                self.b.set_start(self.nodes[before].id)
+                self.started = True
+            return
         for k in _children(d):
             self._walk(k)
 
@@ -176,6 +335,28 @@ class Walk(object):
         kids = _children(d)
         if _layout(d) == "horizontal":
             focusables = [k for k in kids if isinstance(k, (B.Button, B.Bar)) and self._declarable(k)]
+            if (not focusables and kids
+                    and all(not isinstance(k, (L.MultiBox, L.Window, B.Button)) and transcode.effect_word(image_filename(k, 2)) for k in kids)):
+                # A row of effect icons (the rest and job screens, rest.rpy
+                # 110 onward, shop.rpy 3130): one line, "Vitality plus 1,
+                # Pneuma plus 3" (slice 3, the popups).
+                self._text_heading(lexicon.SEP.join(transcode.effect_word(image_filename(k)) for k in kids), None)
+                return
+            if not focusables and kids and all(isinstance(k, T.Text) or self._label_text(k) is not None for k in kids):
+                # A row of texts with no control (the Controls list's key and
+                # its meaning, screens.rpy 2252 onward): one line, the cells
+                # joined, never one item per cell (slice 3, ledger 14).
+                parts = []
+                for k in kids:
+                    raw = self._label_text(k)
+                    if raw is None:
+                        raw = _first_text(k, 3)
+                        raw, _f = transcode.clean(raw) if raw else (u"", set())
+                    if raw:
+                        parts.append(raw.replace(u"\n", u" "))
+                if parts:
+                    self._text_heading(lexicon.SEP.join(parts), None)
+                return
             if len(focusables) >= 2:
                 row_open = False
                 for k in kids:
@@ -210,14 +391,65 @@ class Walk(object):
         pushed = 0
         pending_bar_label = None
         direct = 0
+        buttons = []
         for k in kids:
             if self._lone_bar(k) is not None:
                 direct += 1
             elif isinstance(k, (B.Button, B.Bar)) and self._declarable(k):
                 direct += 1
+                if isinstance(k, B.Button):
+                    buttons.append(k)
+        if (_layout(d) == "fixed" and self.tune is not None and self.tune.cell_values
+                and direct == 1 and len(buttons) == 1):
+            # A fixed cell holding one button and its count (the inventory's
+            # item cells, inv.rpy 500 to 517): the texts are the button's
+            # value, "Food Rations, 2" (slice 3, ledger 12).
+            before = len(self.nodes)
+            self._walk(buttons[0])
+            node = self.nodes[-1] if len(self.nodes) > before else None
+            for k in kids:
+                if k is buttons[0] or id(k) in self.exclude or id(k) in self.passage:
+                    continue
+                if isinstance(k, T.Text):
+                    raw = text_of(k)
+                    cleaned, _f = transcode.clean(raw) if raw else (u"", set())
+                    if node is not None and cleaned and not self._is_tooltip_frame(raw):
+                        _attach_value(node, cleaned)
+                else:
+                    self._walk(k)
+            return
+        if self.grid > 0 and self.tune is not None and self.tune.cell_rows and direct >= 2:
+            # A grid cell (the save grid's slot and its delete button, screens.rpy
+            # 1749 to 1770): one row, Left and Right inside it; the cells share a
+            # row key so Up and Down keep the column (ledger 4, fork F3-1).
+            self.b.start_row("cell")
+            before = len(self.nodes)
+            try:
+                for k in kids:
+                    if isinstance(k, (B.Button, B.Bar)) and self._declarable(k):
+                        self._walk(k)
+            finally:
+                self.b.end_row()
+            self.cells.append(self.nodes[before:])
+            return
+        stop = None
+        if self.tune is not None and self.tune.stop_box is not None and direct >= 2:
+            try:
+                stop = self.tune.stop_box(buttons)
+            except Exception:
+                log.exc(u"walker.stop_box")
+                stop = None
+        if stop:
+            # A box that is its own Tab stop (the game-menu navigation column,
+            # ledger 6); the screen's stop resumes after it.
+            self.b.begin_stop(stop)
         if direct >= 2:
             self.box_ordinal += 1
-            self.b.push_context(u"", key=("box", self.name, self.box_ordinal))
+            # A stop of its own always counts its members ("Return, 1 of 9"),
+            # whatever the tab's own counts setting (the character sheet's
+            # column lost its count; the slice 3 board).
+            self.b.push_context(u"", positions=True if stop else self._counts(),
+                                key=("box", self.name, self.box_ordinal))
             pushed += 1
         last_in_box = None          # the control most recently declared by this box's children
         vertical = _layout(d) == "vertical"
@@ -228,6 +460,9 @@ class Walk(object):
             if id(k) in self.exclude or isinstance(k, B.Input):
                 continue
             label = self._label_text(k)
+            if label is not None and self.level is not None and label == self.level:
+                # The title label: spoken as the level on entry, never an item.
+                continue
             if label is not None:
                 nxt = kids[i + 1] if i + 1 < len(kids) else None
                 bar = self._lone_bar(nxt)
@@ -263,6 +498,8 @@ class Walk(object):
         while pushed:
             self.b.pop_context()
             pushed -= 1
+        if stop:
+            self.b.begin_stop(self.name)
 
     def _lone_bar(self, d):
         """d if it is a declarable Bar, or the single declarable Bar a thin
@@ -286,6 +523,13 @@ class Walk(object):
         appeared-text follow-on. Never a whole-screen dump."""
         raw = text_of(d)
         if not raw:
+            return
+        if self._is_tooltip_frame(raw):
+            # The game's answer to the hover, kept for the host, never an item
+            # (the cleaned text, and the raw one for its first line).
+            cleaned, _f = transcode.clean(raw)
+            if cleaned:
+                self.frames.append((cleaned, raw))
             return
         cleaned, _flags = transcode.clean(raw)
         if not cleaned:
@@ -366,7 +610,7 @@ class Walk(object):
             return None
         if isinstance(d, T.Text):
             raw = text_of(d)
-            if not raw or u"\n" in raw:
+            if not raw or u"\n" in raw or self._is_tooltip_frame(raw):
                 return None
             text, _flags = transcode.clean(raw)
             # Closing punctuation, or a closing quotation mark, ends a sentence,
@@ -387,7 +631,10 @@ class Walk(object):
         if len(kids) != 1 or not isinstance(kids[0], T.Text):
             return None
         raw = text_of(kids[0])
-        if not raw:
+        if not raw or self._is_tooltip_frame(raw):
+            # The hover frame (`frame: text tt.value`, inv.rpy 438 to 450,
+            # the character sheet's alike) is the focused node's tooltip,
+            # not a heading and not an item (launch 34).
             return None
         text, _flags = transcode.clean(raw)
         return text or None
@@ -477,10 +724,47 @@ class Walk(object):
                 resolved = resolve(tip, self.sd)
                 lines = resolved.split(u"\n")
                 text, tflags = transcode.clean(lines[0])
-                if len(lines) > 1:
+                if len(lines) > 1 and self._tooltips_append():
+                    # The rest of the tooltip speaks with the control when
+                    # the player's tooltips setting is "append" (the
+                    # default); on "invoke" it waits for Ctrl+T.
                     detail, _f = transcode.clean(u"\n".join(lines[1:]))
                 tooltip_text, _f = transcode.clean(resolved)
                 _log_tooltip_label_once()
+            if not tip:
+                # Wordless art with a word in the table (the closing arrow,
+                # the coin and ration displays; slice 3, the popups): the
+                # word is the label, as the map's arrows take theirs.
+                art = transcode.art_word(idle_image_filename(d))
+                if art:
+                    text = art
+            idle = idle_image_filename(d) or u""
+            if idle and self.tune is not None and self.tune.locked_art and u"locked" in idle.lower():
+                # The game draws four cells with greyed art (inv.rpy 505 to
+                # 513 and kin): rations at zero, a sharpening poison in
+                # effect, the fish traps set out, a crossbow with no
+                # quarrels. The grey means not usable now: the table's
+                # "unavailable", with the count and the tooltip saying why
+                # (ruled 2026-09-06). Read from the idle state.
+                not_owned = lexicon.get(u"item.unavailable")
+            else:
+                not_owned = None
+        else:
+            not_owned = None
+            tip = tooltip_text_of(d)
+            if tip:
+                # A text button with a hovered tooltip (the character sheet's
+                # rows, charactersheet.rpy 143 onward): the tooltip is the
+                # row's explanation; it speaks with the row when the player's
+                # tooltips setting is "append" (the default, ruled 2026-09-06
+                # at the ledger walk) and on Ctrl+T always.
+                tooltip_text, _f = transcode.clean(resolve(tip, self.sd))
+                if tooltip_text and self._tooltips_append():
+                    detail = tooltip_text
+        if text and text in self.relabel:
+            # A rendered symbol given the game's own word (the page row's
+            # "<", ">", "A", "Q"; ledger 5, D4).
+            text = self.relabel[text] or text
         self.ordinal += 1
         sid = (self.name, self.ordinal)
         ref = backing.key_for(d.action)
@@ -519,6 +803,12 @@ class Walk(object):
 
         if self.name == "quick_menu" and hint_style(d):
             parts.append(Part.static(lexicon.get(u"qual.hint"), "hint"))
+        if self.name == "tutorialtooltips":
+            # A tutorial hint (screens.rpy 3127 onward): the hint word, so
+            # the jump onto a new hint says what it is (D6).
+            parts.append(Part.static(lexicon.get(u"qual.hint"), "hint"))
+        if not_owned:
+            parts.append(Part.static(not_owned, "state"))
         if detail:
             parts.append(Part.static(detail, "detail"))
 
@@ -527,8 +817,8 @@ class Walk(object):
             node.tooltip_text = tooltip_text
             node.clock = clock
             node.hud = bool(self.tune is not None and self.tune.hud and self.name == "characterstatus")
-            if (self.tune is not None and self.tune.start_pred is not None and not self.started
-                    and self.tune.start_pred(d)):
+            if (self.primary and self.tune is not None and self.tune.start_pred is not None
+                    and not self.started and self.tune.start_pred(d)):
                 # The landing is the first control of the box holding the
                 # first row, so a greyed first row still lands first.
                 first = node
@@ -632,6 +922,19 @@ def image_filename(d, depth=8):
     return None
 
 
+def idle_image_filename(d):
+    """The file the button draws in its idle state (ImageButton keeps one
+    displayable per state in state_children, behavior.py 1136 onward);
+    image_filename alone finds the first state child, which is the hover
+    image on the map's buttons (launch 38). Falls back to image_filename."""
+    sc = getattr(d, "state_children", None)
+    if isinstance(sc, dict) and sc.get("idle_") is not None:
+        fn = image_filename(sc.get("idle_"))
+        if fn:
+            return fn
+    return image_filename(d)
+
+
 def grey_style(button):
     """Whether the button's text is drawn in a disabled grey through its style
     rather than a colour tag (the nvl_button2 rows, nvlchoices.rpy 3077 and
@@ -673,6 +976,14 @@ def hint_style(button):
         return hexcol in transcode.HINT_COLOURS
     except Exception:
         return False
+
+
+def _attach_value(node, text):
+    """Add text as the node's value part (a count drawn beside an item)."""
+    try:
+        node.vtable.parts.append(Part.static(text, KIND_VALUE))
+    except Exception:
+        log.exc(u"walker._attach_value")
 
 
 def _attach_detail(node, text):
@@ -722,6 +1033,13 @@ def selected_visible(button):
     the engine's own prefix switch in Displayable.set_style_prefix); the live
     style is never touched. On any failure the engine's word stands."""
     try:
+        sc = getattr(button, "state_children", None)
+        if isinstance(sc, dict) and sc.get("idle_") is not None:
+            # An image button draws its selected state as art or not at all:
+            # the same file for selected_idle_ and idle_ means the game shows
+            # nothing (the map's close button, whose SetVariable was already
+            # true; launch 38, ledger 23).
+            return image_filename(sc.get("selected_idle_")) != image_filename(sc.get("idle_"))
         t = _first_text_widget(button)
         if t is None:
             return True

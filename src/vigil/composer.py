@@ -18,9 +18,11 @@ KIND_DETAIL = "detail"
 # A quick-menu button drawn in the tutorial style while a hint is pending
 # (the table's button.hint; slice 2, 2026-09-05).
 KIND_HINT = "hint"
+# A state the game draws as art (an item not owned, drawn locked; slice 3).
+KIND_STATE = "state"
 
 _ORDER = (KIND_TRANSITION, KIND_LABEL, KIND_ROLE, KIND_VALUE, KIND_SELECTED, KIND_ENABLED,
-          KIND_HINT, KIND_DETAIL, KIND_TOOLTIP, KIND_EXPANSION, KIND_POSITION)
+          KIND_STATE, KIND_HINT, KIND_DETAIL, KIND_TOOLTIP, KIND_EXPANSION, KIND_POSITION)
 
 
 def _rank(kind):

@@ -49,6 +49,28 @@ def seat(widget, screen):
         return False
 
 
+def unseat():
+    """Clear the engine's focus (a node with no widget behind it: the map's
+    header row, a road to no drawn place, a prose item whose seat fails),
+    so Enter reaches nothing rather than the button the engine last held
+    (slice 3 rework, 2026-09-06). True if the engine's focus is None after."""
+    try:
+        import renpy.display.focus as F
+        if F.get_focused() is None:
+            return True
+        seating[0] = True
+        try:
+            F.pending_focus_type = "keyboard"
+            F.change_focus(None)
+        finally:
+            seating[0] = False
+        return F.get_focused() is None
+    except Exception:
+        seating[0] = False
+        log.exc(u"mirror.unseat")
+        return False
+
+
 def rect_of(widget):
     """The widget's last drawn rectangle from the render-side focus list, or None."""
     try:

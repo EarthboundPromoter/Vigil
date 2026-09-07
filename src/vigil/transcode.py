@@ -47,9 +47,65 @@ IMAGE_WORDS = {
     u"cointest": u"icon.trade",
     u"coingray": u"icon.trade",
     u"coin": u"icon.coin.price.one",
+    u"coin2": u"icon.coin.price.one",
+    u"coin3": u"icon.coin.price.one",
+    # The map-key icons inside the map's tooltips (images.rpy 483 to 508;
+    # the table's map.key words, the legend's head nouns; slice 3, the map).
+    u"mapkeyx2shelter": u"map.key.shelter",
+    u"mapkeyx2dayrest": u"map.key.rest",
+    u"mapkeyx2food": u"map.key.supplies",
+    u"mapkeyx2goods": u"map.key.trader",
+    u"mapkeyx2tailor": u"map.key.tailor",
+    u"mapkeyx2mundanejob": u"map.key.job",
+    u"mapkeyx2watersource": u"map.key.water",
+    u"mapkeyx2fishingspot": u"map.key.fishing",
 }
 
 _SENTENCE_END = u".!?…:;,"
+
+# A coin icon right after a number is a price or an amount ("Buy: 18
+# {image=coingray}", "-3 {image=coin2}"): the table's coin words by the
+# number, not the story rows' "trade" word (slice 3, the popups).
+_COIN_ICONS = frozenset([u"coin", u"coingray", u"cointest", u"coin2", u"coin3"])
+_TRAILING_NUMBER = re.compile(r"(\d+)\s*$")
+
+# Wordless art the popups draw: the closing arrow, the coin and ration
+# displays (slice 3, the popups; the table's icon.* words). Keyed by a stem
+# of the idle image's file name.
+ART_WORDS = (
+    (u"clossingarrow", u"icon.close"),
+    (u"coinscouple", u"icon.coins"),
+    (u"foodrations", u"icon.rations"),
+)
+
+# The effect icons of the rest and job screens (gui/statuspoints/<stat>/
+# plus3mana.png, minusquestionmarkhp.png): one line per row of them.
+_EFFECT = re.compile(r"statuspoints/(hp|mana|food|appearance|armor)/(plus|minus)(\d+|questionmark)(hp|mana|food|appearance|armor)\.png$")
+
+
+def art_word(filename):
+    """The table's word for a button's wordless art, or None."""
+    if not filename:
+        return None
+    low = filename.lower().replace(u"\\", u"/")
+    for stem, key in ART_WORDS:
+        if stem in low:
+            return lexicon.get(key) or None
+    return None
+
+
+def effect_word(filename):
+    """"Vitality plus 1" for an effect icon's file, or None."""
+    if not filename:
+        return None
+    m = _EFFECT.search(filename.replace(u"\\", u"/"))
+    if not m:
+        return None
+    stat = lexicon.get(u"stat." + m.group(1))
+    sign = lexicon.get(u"effect." + m.group(2))
+    n = m.group(3)
+    n = lexicon.get(u"effect.unknown") if n == u"questionmark" else n
+    return lexicon.get(u"effect.line", stat=stat, sign=sign, n=n)
 # Log-once state, not a speech cache: exempt from host.reset (the invariant as
 # amended 2026-09-05).
 _unknown_images = set()
@@ -107,7 +163,7 @@ def clean(text):
                 else:
                     colours.append(arg.strip().lower())
             elif name == u"image" and not close:
-                word = _image_word(arg)
+                word = _image_word(arg, u"".join(out))
                 if word:
                     out.append(u" " + word + u" ")
             # every other tag is dropped by decision; the words stand
@@ -127,12 +183,20 @@ def _n_of_m(text):
         return text
 
 
-def _image_word(arg):
+def _image_word(arg, before=u""):
     name = arg.strip()
     if u"/" in name:
         name = name.rsplit(u"/", 1)[1]
     if u"." in name:
         name = name.split(u".", 1)[0]
+    if name.lower() in _COIN_ICONS:
+        m = _TRAILING_NUMBER.search(before)
+        if m:
+            try:
+                n = int(m.group(1))
+            except ValueError:
+                n = 0
+            return lexicon.get(u"icon.coin.price.one" if n == 1 else u"icon.coin.price.many")
     key = IMAGE_WORDS.get(name.lower())
     if key is None:
         if name not in _unknown_images:
