@@ -56,6 +56,7 @@ _last_passage_text = None   # the same, transcoded
 _prose_pending = False      # a passage was queued since the last boundary: the landing queues behind it
 _clock_last = None          # (daylength, quarters) of the drawn clock face at the previous boundary
 _day_last = None
+_achievements_last = None   # the earned achievements' sentences at the previous sight of the strip (None = first sight since the reset)
 _boundaries = 0             # boundaries since the last reset (tells a load from a reveal, the clock)
 # Slice 3, the map (F3-2): an announcement held until the game draws the
 # node's tooltip frame, or two boundaries have passed; and the column cursor
@@ -74,7 +75,8 @@ def reset(*_args):
     and called by attach on the engine's reload."""
     global _family, _names, _tune, _declared, _graph, _last_spoken, _last_node, _last_texts, _last_keys, _last_tooltip
     global _last_passage_raw, _last_passage_text, _prose_pending, _clock_last, _day_last, _boundaries
-    global _pending, _col, _last_notify_image, _frame_done, _hint_return, _hint_key
+    global _pending, _col, _last_notify_image, _frame_done, _hint_return, _hint_key, _achievements_last
+    _achievements_last = None
     _pending = None
     _col = 0
     _last_notify_image = None
@@ -237,6 +239,7 @@ def boundary(announce_pass=False):
             _announce(node, interrupt=not has_entry and not hold)
 
     _clock_check()
+    _achievements_check()
     _hint_arrive()
 
     # Rendered text that appeared since the last boundary of this family while
@@ -790,6 +793,39 @@ def on_input_edit(old, new):
         log.exc(u"host.on_input_edit")
 
 
+def _achievements_check():
+    """A newly earned achievement speaks as its own line at the boundary
+    where its icon appears in the strip (owner-ruled 2026-09-07, ledger
+    L19: "the achievements should speak an utterance as they are earned",
+    appended after what preceded, never composed into another line), so
+    the player knows why a Tab stop has appeared. The strip's buttons are
+    known by their sentences (the game's tooltip, the node's label); the set
+    at the first sight since a reset (the start, a load) is the baseline and
+    speaks nothing. A pass that does not declare the strip (a modal tab, the
+    map) leaves the baseline alone, so what was earned meanwhile speaks on
+    the return to the story."""
+    global _achievements_last
+    if _declared is None or not _names or "achievements" not in _names:
+        return
+    current = []
+    for n in _declared.nodes:
+        if n.stop_key != "achievements":
+            continue
+        t = getattr(n, "tooltip_text", None) or announcer.first_part_text(n)
+        if t and t not in current:
+            current.append(t)
+    if _achievements_last is None:
+        _achievements_last = set(current)
+        return
+    new = [t for t in current if t not in _achievements_last]
+    _achievements_last = set(current)
+    for t in new:
+        line = lexicon.get(u"achievement.earned", text=t)
+        if line:
+            journal.add("achievement", line)
+            service.say(line, False, u"achievement", service.STATUS)
+
+
 def _clock_check():
     """The clock: every change of the drawn face speaks (ruled 2026-09-05),
     as the elapsed time then the current time; the day lines only on a day
@@ -897,6 +933,26 @@ def _read_input():
 
 # ---- operations (from keys.py) ----
 
+def _reseat():
+    """A key that does not move the cursor still puts the engine's focus back
+    on the cursor's item when the engine has let it go: the engine's mouse
+    path clears the focus when the window regains focus after an alt-tab
+    with nothing under the pointer (the owner's first observed ride,
+    2026-09-06), and on a one-item screen such as the title no arrow moves,
+    so nothing re-seated and Enter reached nothing. A key operation seats
+    regardless (the rule stated at _seat); this is that rule for the keys
+    that stay put."""
+    try:
+        node = _graph.current_node if _graph is not None else None
+        if node is None or node.widget is None:
+            return
+        if mirror.focused() is node.widget:
+            return
+        _seat(node)
+    except Exception:
+        log.exc(u"host.reseat")
+
+
 def op(name):
     """Handle one logical key. True = consumed; False = fall through."""
     if _graph is None:
@@ -904,9 +960,12 @@ def op(name):
     if name == "activate":
         # Enter is Vigil's only on a node with its own activation (the map's
         # header row); otherwise it is the game's key and not an operation
-        # here, so the status guard is untouched (the rework board).
+        # here, so the status guard is untouched (the rework board). It still
+        # re-seats before it falls through, so the engine's button_select
+        # lands on the item Vigil last spoke.
         node = _graph.current_node
         if node is None or node.vtable.on_activate is None:
+            _reseat()
             return False
     service.player_acted()
     try:
@@ -919,6 +978,7 @@ def op(name):
             if editing:
                 _read_input()
             else:
+                _reseat()
                 _repeat()
             service.flush()
             return True
@@ -945,12 +1005,17 @@ def op(name):
                 _moved()
                 _seat(r.to_node)
                 _announce(r.to_node, True)
+            elif _family_edge(node, d):
+                # The family spoke its own line for an arrow with no move
+                # on a node it owns (the tunnel picture, slice 4).
+                pass
             elif d in (LEFT, RIGHT) and not _in_row(node):
                 if not _side(node, d):
                     # Sideways in a plain list: silent (ruled 2026-09-05; the
                     # row edge words speak only at a real row edge).
                     pass
             else:
+                _reseat()
                 _edge(d)
             service.flush()
             return True
@@ -984,6 +1049,7 @@ def op(name):
             else:
                 # Nowhere to go: re-speak the item, so the player hears that
                 # Tab does nothing on this screen (ruled 2026-09-05).
+                _reseat()
                 _repeat()
             service.flush()
             return True
@@ -993,7 +1059,8 @@ def op(name):
                 _moved()
                 _seat(r.to_node)
                 _announce(r.to_node, True)
-            else:
+            elif not _family_edge(_graph.current_node, UP if name == "first" else DOWN):
+                _reseat()
                 _edge(UP if name == "first" else DOWN)
             service.flush()
             return True
@@ -1059,6 +1126,24 @@ def _repeat():
         # slice 3 board): the hold ends and the node counts as spoken.
         _pending = None
         _mark_spoken(node)
+
+
+def _family_edge(node, d):
+    """An arrow with no move on a node the family owns: the family's own
+    line (Tune.on_edge; the tunnel's "No passage north.", slice 4) spoken
+    in place of the list words, after the re-seat. True when spoken."""
+    if node is None or _tune is None or _tune.on_edge is None:
+        return False
+    try:
+        line = _tune.on_edge(node, d)
+    except Exception:
+        log.exc(u"host._family_edge")
+        return False
+    if not line:
+        return False
+    _reseat()
+    service.say(line, True, u"edge", service.NAV)
+    return True
 
 
 def _in_row(node):

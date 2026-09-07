@@ -23,14 +23,25 @@ import re
 from vigil import lexicon
 from vigil import log
 from vigil.families import Tune
+from vigil.families import tunnel
+from vigil.families import achievements
 
 HUD_SCREENS = ("characterstatus", "quick_menu", "tutorialtooltips")
 # The selling overlay (shop.rpy 2413): a non-modal grid of the items a
 # trader will take, shown beside a story menu (peltnorth1iason.rpy 996);
 # its items are labelled from their tooltips and Enter is the game's Jump
 # to the selling dialogue. A stop of the story family while shown (slice 3,
-# the popups); never declared alone.
-EXTRA_STOPS = ("selling",)
+# the popups); never declared alone. The old tunnel's exploration picture
+# (screens.rpy 4675): a stop of the story family while shown, with its own
+# walk (slice 4, tunnel.py); not carried across arrivals, so each new
+# section lands on "here" (ledger L16). The achievements strip (screens.rpy
+# 2584; an overlay from the prologue to the epilogue, gated by the Settings
+# toggle, drawing the achievements earned as image buttons with the game's
+# sentence as each one's tooltip): one stop of the story family, both rows
+# in it, its Tab memory carried; a newly earned one speaks as its own line
+# at the boundary where its icon appears (host._achievements_check; slice
+# 4, owner-ruled, ledger L19).
+EXTRA_STOPS = ("selling", tunnel.SCREEN, achievements.SCREEN)
 
 # The dialogue texts (nvl_dialogue's ids, 00nvl_mode.rpy 133 to 145): the
 # current entry's texts are "what" and "who"; older entries carry an index.
@@ -65,8 +76,9 @@ def _has_row_key(key):
 
 _STORY = Tune(prefer_selected=False, exclude_ids=_DIALOGUE_IDS, passage_id="what",
               start_pred=_is_story_row, hud=True, clock=None,
-              carry_stops=("characterstatus", "quick_menu", "tutorialtooltips", "selling"),
-              tooltip_kind=u"hud")
+              carry_stops=("characterstatus", "quick_menu", "tutorialtooltips", "selling", "achievements"),
+              tooltip_kind=u"hud", walkers={tunnel.SCREEN: tunnel.TunnelWalk, achievements.SCREEN: achievements.StripWalk},
+              on_edge=tunnel.on_edge)
 _INPUT = Tune(prefer_selected=False, exclude_ids=("input",), yield_to_input=True,
               carry_stops=("characterstatus", "quick_menu"))
 

@@ -40,6 +40,12 @@ HINT_COLOURS = (u"#f6d6bd",)
 # numbers, never part of a longer token.
 _N_OF_M = re.compile(r"(?<![\w/])(\d+)/(\d+)(?![\w/])", re.UNICODE)
 
+# Icons whose word leads the whole part instead of standing where the icon
+# sits: the die on a story choice reads "Roll the dice, <the caption>" wherever
+# the game placed the picture (owner's ruling, 2026-09-07, from the ride where
+# a leading icon spoke as "chance I take my axe...").
+LEADING_IMAGES = (u"d6",)
+
 # {image=name} -> lexicon key. Only icons the table names; anything else is
 # silence plus one log line.
 IMAGE_WORDS = {
@@ -138,6 +144,7 @@ def clean(text):
     total = 0
     grey = 0
     breaks = 0          # consecutive paragraph tokens
+    lead = u""          # a leading icon's word, put before the whole part
     for kind, val in tokens:
         if kind == ts.PARAGRAPH:
             breaks += 1
@@ -164,14 +171,20 @@ def clean(text):
                     colours.append(arg.strip().lower())
             elif name == u"image" and not close:
                 word = _image_word(arg, u"".join(out))
-                if word:
+                if word and _image_name(arg) in LEADING_IMAGES:
+                    lead = word
+                elif word:
                     out.append(u" " + word + u" ")
             # every other tag is dropped by decision; the words stand
         # DISPLAYABLE tokens carry nothing to say
 
     if total and grey >= total:
         flags.add(u"disabled")
-    return _breaks(_n_of_m(u"".join(out))), flags
+    text = _breaks(_n_of_m(u"".join(out)))
+    if lead:
+        # The icon alone (no caption) speaks the word without its joining comma.
+        text = (lead + u" " + text) if text.strip() else lead.rstrip(u",")
+    return text, flags
 
 
 def _n_of_m(text):
@@ -183,13 +196,18 @@ def _n_of_m(text):
         return text
 
 
-def _image_word(arg, before=u""):
+def _image_name(arg):
     name = arg.strip()
     if u"/" in name:
         name = name.rsplit(u"/", 1)[1]
     if u"." in name:
         name = name.split(u".", 1)[0]
-    if name.lower() in _COIN_ICONS:
+    return name.lower()
+
+
+def _image_word(arg, before=u""):
+    name = _image_name(arg)
+    if name in _COIN_ICONS:
         m = _TRAILING_NUMBER.search(before)
         if m:
             try:
@@ -197,7 +215,7 @@ def _image_word(arg, before=u""):
             except ValueError:
                 n = 0
             return lexicon.get(u"icon.coin.price.one" if n == 1 else u"icon.coin.price.many")
-    key = IMAGE_WORDS.get(name.lower())
+    key = IMAGE_WORDS.get(name)
     if key is None:
         if name not in _unknown_images:
             _unknown_images.add(name)
@@ -272,6 +290,7 @@ def census(samples=None):
         u"{size=28}{b}Casual{/b}{/size}",
         u"{i}To walk into the fogs{/i}\n- to die mysteriously.",
         u"Any leftovers? {image=d6}",
+        u"{image=d6} I take my axe and hurry the horse.",
         u"Buy: 1 {image=coin}",
         u"{font=munro.ttf}Pixel{/font}",
         u"A brace {{ escaped",

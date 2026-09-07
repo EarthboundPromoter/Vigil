@@ -56,7 +56,7 @@ _TABLE = {
     u"qual.selected": u"selected",
     u"qual.hint": u"hint",
     u"qual.locked": u"locked",
-    u"icon.d6": u"chance",
+    u"icon.d6": u"Roll the dice,",
     u"icon.trade": u"trade",
     u"icon.coin.price.one": u"coin",
     u"icon.coin.price.many": u"coins",
@@ -124,6 +124,35 @@ _TABLE = {
     u"effect.minus": u"minus",
     u"effect.unknown": u"some",
     u"effect.line": u"{stat} {sign} {n}",
+    # Slice 4, the old tunnel's exploration picture (2026-09-07; ledger L5
+    # to L16): the stop, its nouns (the game's own words for the places,
+    # from the exit captions and the arrival prose), the exits, the edge.
+    u"tunnel.stop": u"Tunnel map",
+    u"tunnel.exits": u"exits: {list}",
+    u"tunnel.exit": u"{noun} {dir}",
+    u"tunnel.edge": u"No passage {dir}.",
+    u"tunnel.opened": u"opened",
+    u"tunnel.noun.exit": u"exit",
+    u"tunnel.noun.crossroads": u"crossroads",
+    u"tunnel.noun.sleeping_chamber": u"sleeping chamber",
+    u"tunnel.noun.animal_pen": u"animal pen",
+    u"tunnel.noun.large_skeleton": u"large skeleton",
+    u"tunnel.noun.main_tunnel": u"main tunnel",
+    u"tunnel.noun.stream": u"stream",
+    u"tunnel.noun.cave_in": u"cave-in",
+    u"tunnel.noun.narrow_corridor": u"narrow corridor",
+    u"tunnel.noun.dining_chamber": u"dining chamber",
+    u"tunnel.noun.armory": u"armory",
+    u"tunnel.noun.tiny_room": u"tiny room",
+    u"tunnel.noun.stalactites": u"chamber with stalactites",
+    u"tunnel.noun.cave_in_far": u"other side of the cave-in",
+    u"tunnel.noun.store_room": u"store room",
+    u"tunnel.noun.long_tunnel": u"long tunnel",
+    u"tunnel.noun.bronze_gate": u"bronze gate",
+    # Slice 4, the achievements strip (owner-ruled 2026-09-07, L19): a newly
+    # earned achievement's own line, its sentence being the game's tooltip.
+    u"achievement.earned": u"Achievement: {text}",
+    u"achievements.level": u"Achievements",
 }
 
 # The join separator inside one utterance (the composer's only punctuation).

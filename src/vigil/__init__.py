@@ -15,7 +15,7 @@
 # launch of 2026-09-05 found the function where the module was expected).
 
 NAME = u"Vigil"
-VERSION = u"0.1"
+VERSION = u"0.9.5"
 
 # The engine version this build was read against (renpy.version_only). A
 # different engine warns once through the first-menu utterance and carries on

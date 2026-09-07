@@ -9,12 +9,17 @@
 #   .\Launch-Dev.ps1 -NoBridge       # plain launch, no extension
 #   .\Launch-Dev.ps1 -Vigil          # also load the mod from the repo's dist\ (run Build.ps1 first);
 #                                    # the game folder stays untouched, the two load in dev shape
+#   .\Launch-Dev.ps1 -Mute           # a silent ride beside the owner: the engine's sound is disabled
+#                                    # (RENPY_DISABLE_SOUND, renpy\audio\audio.py 938, no preference
+#                                    # touched) and Vigil journals its speech without sending it to
+#                                    # the screen reader (VIGIL_MUTE, src\vigil\speech.py)
 param(
     [switch]$SkipMenu,
     [string]$Jump = "",
     [int]$Port = 8332,
     [switch]$NoBridge,
-    [switch]$Vigil
+    [switch]$Vigil,
+    [switch]$Mute
 )
 
 $root = "C:\Program Files (x86)\Steam\steamapps\common\Roadwarden"
@@ -35,6 +40,13 @@ if (-not $NoBridge) {
     Remove-Item Env:RENPY_SEARCHPATH -ErrorAction SilentlyContinue
 }
 
+$installed = Test-Path (Join-Path $root "game\vigil.rpe")
+if ($Vigil -and $installed) {
+    Write-Host "game\vigil.rpe is installed in the game folder; -Vigil would load the mod twice. Launch without -Vigil, or take the installed copy out first."
+    exit 1
+}
+if ($installed) { Write-Host "Vigil loads from the game folder's own copy (game\vigil.rpe)." }
+
 if ($Vigil) {
     $dist = Join-Path (Split-Path $PSScriptRoot -Parent) "dist"
     if (-not (Test-Path (Join-Path $dist "vigil.rpe")) -or -not (Test-Path (Join-Path $dist "vigil"))) {
@@ -49,6 +61,13 @@ if ($Vigil) {
     Remove-Item Env:VIGIL_DEV -ErrorAction SilentlyContinue
 }
 
+if ($Mute) {
+    $env:RENPY_DISABLE_SOUND = "1"
+    $env:VIGIL_MUTE = "1"
+} else {
+    Remove-Item Env:RENPY_DISABLE_SOUND -ErrorAction SilentlyContinue
+    Remove-Item Env:VIGIL_MUTE -ErrorAction SilentlyContinue
+}
 if ($SkipMenu) { $env:RENPY_SKIP_MAIN_MENU = "1" } else { Remove-Item Env:RENPY_SKIP_MAIN_MENU -ErrorAction SilentlyContinue }
 if ($Jump -ne "") { $env:RW_BRIDGE_JUMP = $Jump } else { Remove-Item Env:RW_BRIDGE_JUMP -ErrorAction SilentlyContinue }
 $env:RW_BRIDGE_PORT = "$Port"

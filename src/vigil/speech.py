@@ -21,6 +21,11 @@ import os
 _tolk = None
 _loaded = False
 _reader = None
+# Dev-only (bridge\Launch-Dev.ps1 -Mute, 2026-09-07): every utterance is
+# journalled and logged as accepted but never reaches the screen reader, so
+# a scripted ride can run beside the owner without being heard. Never set
+# for a player; read once at import, like VIGIL_DEV in keys.py.
+_muted = bool(os.environ.get("VIGIL_MUTE"))
 
 
 def load(natives_dir):
@@ -74,6 +79,8 @@ def speak(text, interrupt=False):
     """Speak one utterance. Returns True if Tolk accepted it. Never raises."""
     if not _loaded or _tolk is None:
         return False
+    if _muted:
+        return True
     try:
         if not isinstance(text, unicode):
             text = str(text).decode("utf-8", "replace")
@@ -85,6 +92,8 @@ def speak(text, interrupt=False):
 def silence():
     if not _loaded or _tolk is None:
         return False
+    if _muted:
+        return True
     try:
         return bool(_tolk.Tolk_Silence())
     except Exception:

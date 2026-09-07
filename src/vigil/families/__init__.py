@@ -28,8 +28,16 @@ class Tune(object):
                  hud=False, clock=None, yield_to_input=False, carry_stops=(), prose_as_items=False,
                  title_level=False, stop_box=None, cell_rows=False, relabel=None,
                  counts=True, locked_art=False, cell_values=False,
-                 walker=None, on_side=None, on_sort=None, page_level=False, tooltip_kind=None):
+                 walker=None, on_side=None, on_sort=None, page_level=False, tooltip_kind=None,
+                 walkers=None, on_edge=None):
         self.prefer_selected = prefer_selected
+        # Slice 4, the tunnel (ledger L13, L15): a walk class per screen name
+        # where one family declares screens of different shapes (the story
+        # family's tunnel picture beside the nvl screen), consulted before
+        # `walker`; and the family's own line for an arrow with no move on
+        # a node it owns ("No passage north."), in place of the list words.
+        self.walkers = walkers or {}               # screen name -> Walk subclass
+        self.on_edge = on_edge                     # callable(node, direction) -> the line to speak, or None
         # The kind of control this family's tooltips belong to, for the
         # player's tooltips setting (config.tooltips: appended or invoked;
         # ruled 2026-09-06). None means the general text-button kind.
@@ -225,7 +233,7 @@ def declare(names, tune):
             except Exception:
                 log.exc(u"families.declare update %s" % n)
         b.begin_stop(n)
-        W = tune.walker or walker.Walk
+        W = tune.walkers.get(n) or tune.walker or walker.Walk
         w = W(b, n, sd, tune)
         # Only the first screen's walk may place the landing: a further stop
         # whose buttons also meet the landing predicate (the selling
