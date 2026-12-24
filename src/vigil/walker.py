@@ -105,6 +105,7 @@ class Walk(object):
         self.nodes = []
         self.started = False
         self.primary = True          # False for a further stop's walk: it never sets the landing (launch 45)
+        self.choice_count = 0
         self.box = None              # the innermost box being walked (id)
         # Slice 3: the tab's title as the level; grid depth for cell rows;
         # the cell rows declared, for the restamp after build.
@@ -695,6 +696,18 @@ class Walk(object):
     def _button(self, d):
         if not self._declarable(d):
             return
+        digit = None
+        if self.primary and self.name == "nvl" and self.tune and self.tune.start_pred:
+            from vigil import choices
+            caption = _first_text_widget(d)
+            if caption is not None:
+                # Some unavailable rows still have actions for explanations.
+                _label, row_flags = transcode.clean(_first_text(d) or u"")
+                if (self.tune.start_pred(d) and choices.available(d)
+                        and u"disabled" not in row_flags and not grey_style(d)):
+                    self.choice_count += 1
+                    digit = choices.digit_for(self.choice_count)
+                choices.decorate(caption, digit)
         raw = _first_text(d)
         text, flags = transcode.clean(raw) if raw else (u"", set())
         detail = None
@@ -814,6 +827,7 @@ class Walk(object):
 
         node = self.b.add_item(ControlId.referenced(ref, sid), Vtable(parts))
         if node is not None:
+            node.choice_digit = digit
             node.tooltip_text = tooltip_text
             node.clock = clock
             node.hud = bool(self.tune is not None and self.tune.hud and self.name == "characterstatus")
