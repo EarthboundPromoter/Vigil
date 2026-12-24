@@ -25,7 +25,24 @@ From the [Steam store page](https://store.steampowered.com/app/1155970/Roadwarde
 > and combines mechanics borrowed from RPGs, Visual Novels, adventure games
 > and interactive fiction.
 
-## Requirements
+## macOS (experimental)
+
+Quit Roadwarden and back up the app and saves first. From the repository root,
+run `./Build-mac.sh` for the system voice or `./Build-mac.sh --silent` for
+keyboard navigation alone. In Finder, open the printed folder. In Steam,
+browse Roadwarden's local files, choose Show Package Contents on
+`Roadwarden.app`, then open `Contents/Resources/autorun/game`. Copy
+`vigil.rpe` and the entire `vigil` folder there. Launch normally through Steam.
+
+To mute speech, create an empty file called `silent` (no extension) inside
+`game/vigil`. Remove it to restore speech. Restart after either change.
+Vigil uses the system's `/usr/bin/say` voice independently of VoiceOver.
+The Steam Mac build keeps Vigil's log and settings under
+`~/Library/RenPy/roadwarden/vigil`. To uninstall or before updating, move
+only the two installed items out of the app. Leave the save folder alone.
+Steam updates may require reinstalling the mod.
+
+## Windows requirements
 
 - **Roadwarden** (Steam, Windows, 64-bit).
 - A screen reader — **NVDA** or **JAWS** (or any other reader supported by
@@ -33,7 +50,7 @@ From the [Steam store page](https://store.steampowered.com/app/1155970/Roadwarde
   speaks through a Windows SAPI voice instead.
 - Start your screen reader *before* launching the game.
 
-## Installing
+## Installing on Windows
 
 1. Download the latest zip from the
    [Releases page](https://github.com/EarthboundPromoter/Vigil/releases/latest).

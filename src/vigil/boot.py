@@ -18,6 +18,7 @@
 
 import os
 import struct
+import sys
 
 import vigil
 from vigil import log
@@ -58,12 +59,19 @@ def run(home):
         else:
             log.note(u"%s %s boot; home=%r; python=%s" % (vigil.NAME, vigil.VERSION, home, _pyver()))
 
+        if sys.platform == "darwin":
+            from vigil import mac_speech
+            renpy.config.periodic_callbacks.append(mac_speech.pump)
+            renpy.config.quit_callbacks.append(speech.silence)
+
         if speech.available():
-            log.note(u"tolk already loaded; not reloaded")
+            log.note(u"speech already loaded; not reloaded")
         else:
-            natives = os.path.join(home, "vigil", "natives", _arch())
+            natives = os.path.join(home, "vigil")
+            if sys.platform != "darwin":
+                natives = os.path.join(natives, "natives", _arch())
             loaded, reader = speech.load(natives)
-            log.note(u"tolk loaded=%r reader=%r natives=%r" % (loaded, reader, natives))
+            log.note(u"speech loaded=%r reader=%r natives=%r" % (loaded, reader, natives))
             if loaded and not reload:
                 ok = speech.speak(lexicon.get(u"boot.init"), True)
                 log.note(u"spoke boot.init accepted=%r" % (ok,))

@@ -42,7 +42,10 @@ except Exception:
     # autorun time, so the game's own folder name is written here as a constant).
     try:
         import traceback
-        _folder = os.path.join(os.environ.get("APPDATA", ""), "RenPy", "Roadwarden-Saves", "vigil")
+        if sys.platform == "darwin":
+            _folder = os.path.expanduser("~/Library/RenPy/roadwarden/vigil")
+        else:
+            _folder = os.path.join(os.environ.get("APPDATA", ""), "RenPy", "Roadwarden-Saves", "vigil")
         if not os.path.isdir(_folder):
             os.makedirs(_folder)
         _f = open(os.path.join(_folder, "boot_error.txt"), "ab")
