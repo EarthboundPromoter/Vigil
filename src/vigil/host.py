@@ -953,6 +953,17 @@ def _reseat():
         log.exc(u"host.reseat")
 
 
+def choice_button(digit):
+    """Use only the current story declaration, never a previous menu."""
+    from vigil import choices
+    if _graph is None or _declared is None or not _family or _family[0] != "story":
+        return None
+    for node in _declared.nodes:
+        if getattr(node, "choice_digit", None) == digit and choices.available(node.widget):
+            return node.widget
+    return None
+
+
 def op(name):
     """Handle one logical key. True = consumed; False = fall through."""
     if _graph is None:

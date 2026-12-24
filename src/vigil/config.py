@@ -28,6 +28,8 @@ import os
 from vigil import log
 
 DEFAULTS = {
+    u"choice_shortcuts": True,
+    u"choice_numbers": True,
     u"tooltips": u"append",
 }
 _TOOLTIP_MODES = (u"append", u"invoke")

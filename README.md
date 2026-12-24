@@ -55,6 +55,16 @@ when it appears; its choices follow as a counted list, and Enter picks one.
 Text under a control rides that control; the prose before a screen's first
 control speaks once on entry. Nothing is spoken that isn't on screen.
 
+In dialogue, press **1–9** to pick an available choice immediately or **0**
+to pick the tenth. Vigil shows and reads the shortcut before each caption.
+Disabled rows are skipped. The numbers follow the current menu, so check
+them again when it changes. Use arrows and Enter for later choices. Tab and
+the usual navigation still work, and typing in a field keeps the digits.
+
+In Vigil's `config.json`, set `"choice_shortcuts": false` to turn off digit
+keys or `"choice_numbers": false` to hide the visible and spoken prefixes.
+Both settings default to true. Restart the game after changing them.
+
 Some screens have a shape of their own. The **map** is a table of every
 place, one row each, with its heading, travel time, and state; Left and Right
 read the cells, Enter on a header sorts by it, and a second group walks the

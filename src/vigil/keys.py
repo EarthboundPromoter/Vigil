@@ -119,6 +119,28 @@ def _probe(name):
     return action
 
 
+def _choice(digit):
+    # ChoiceReturn returns an interaction result and Jump raises an engine
+    # exception. Both must pass through to Ren'Py intact.
+    def action():
+        from vigil import host
+        if input_active():
+            return None
+        button = host.choice_button(digit)
+        if button is None:
+            return None
+        import renpy.display.behavior as behavior
+        import renpy.exports
+        from vigil import service
+        service.player_acted()
+        renpy.exports.play(button.style.activate_sound)
+        result = behavior.run(button.clicked)
+        if result is None:
+            _consume()
+        return result
+    return action
+
+
 def bindings():
     b = {
         "K_UP": _dispatch("up"), "repeat_K_UP": _dispatch("up"),
@@ -136,6 +158,10 @@ def bindings():
         "ctrl_K_k": _speak_keys,
         "ctrl_K_F1": _speak_keys,
     }
+    from vigil import config
+    if config.get(u"choice_shortcuts") is True:
+        for digit in "1234567890":
+            b["noshift_K_" + digit] = _choice(digit)
     if DEV:
         b["K_ESCAPE"] = _probe("K_ESCAPE")
     return b
