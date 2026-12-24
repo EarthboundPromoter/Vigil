@@ -11,6 +11,7 @@
 # Nothing here raises: the log is called from inside engine callbacks.
 
 import os
+import sys
 import time
 import traceback
 
@@ -104,7 +105,7 @@ def snapshot(reason):
             dst.close()
         f = _folder
         if not isinstance(f, unicode):
-            f = f.decode("mbcs", "replace")
+            f = f.decode(sys.getfilesystemencoding(), "replace")
         return f
     except Exception:
         return None

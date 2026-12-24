@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# The speech route: Tolk to the player's screen reader (owner's ruling, bootstrap
+# The speech route: macOS say or Windows Tolk (owner's ruling, bootstrap
 # step 5; SPEECH_PROOF.md). This module owns the library and the raw speak call.
 # Ordering, precedence, and the hold-and-flush pen belong to the service that
 # sits above it; nothing here decides what is said.
@@ -17,6 +17,10 @@
 
 import ctypes
 import os
+import sys
+
+if sys.platform == "darwin":
+    from vigil import mac_speech
 
 _tolk = None
 _loaded = False
@@ -28,18 +32,23 @@ _reader = None
 _muted = bool(os.environ.get("VIGIL_MUTE"))
 
 
-def load(natives_dir):
-    """Load Tolk from natives_dir. Returns (loaded, reader_name). Never raises."""
-    global _tolk, _loaded, _reader
+def load(backend_dir):
+    """Select native speech or silent mode. Returns (loaded, reader_name). Never raises."""
+    global _tolk, _loaded, _reader, _muted
+    if sys.platform == "darwin":
+        _muted = _muted or os.path.isfile(os.path.join(backend_dir, "silent"))
+        _loaded = _muted or os.access("/usr/bin/say", os.X_OK)
+        _reader = u"Silent" if _muted else u"macOS say"
+        return _loaded, _reader
     try:
         kernel32 = ctypes.windll.kernel32
         kernel32.SetDllDirectoryW.argtypes = [ctypes.c_wchar_p]
         kernel32.SetDllDirectoryW.restype = ctypes.c_bool
-        if not isinstance(natives_dir, unicode):
-            natives_dir = natives_dir.decode("mbcs", "replace")
-        kernel32.SetDllDirectoryW(natives_dir)
+        if not isinstance(backend_dir, unicode):
+            backend_dir = backend_dir.decode("mbcs", "replace")
+        kernel32.SetDllDirectoryW(backend_dir)
         try:
-            t = ctypes.cdll.LoadLibrary(os.path.join(natives_dir, u"Tolk.dll"))
+            t = ctypes.cdll.LoadLibrary(os.path.join(backend_dir, u"Tolk.dll"))
             t.Tolk_TrySAPI.restype = None
             t.Tolk_TrySAPI.argtypes = [ctypes.c_bool]
             t.Tolk_Load.restype = None
@@ -76,25 +85,29 @@ def reader():
 
 
 def speak(text, interrupt=False):
-    """Speak one utterance. Returns True if Tolk accepted it. Never raises."""
-    if not _loaded or _tolk is None:
+    """Speak one utterance. Returns True if the backend accepted it. Never raises."""
+    if not _loaded:
         return False
     if _muted:
         return True
     try:
         if not isinstance(text, unicode):
             text = str(text).decode("utf-8", "replace")
+        if sys.platform == "darwin":
+            return mac_speech.speak(text, interrupt)
         return bool(_tolk.Tolk_Speak(text, bool(interrupt)))
     except Exception:
         return False
 
 
 def silence():
-    if not _loaded or _tolk is None:
+    if not _loaded:
         return False
     if _muted:
         return True
     try:
+        if sys.platform == "darwin":
+            return mac_speech.silence()
         return bool(_tolk.Tolk_Silence())
     except Exception:
         return False
@@ -103,7 +116,9 @@ def silence():
 def unload():
     global _loaded
     try:
-        if _tolk is not None and _loaded:
+        if sys.platform == "darwin":
+            silence()
+        elif _tolk is not None and _loaded:
             _tolk.Tolk_Unload()
     except Exception:
         pass
